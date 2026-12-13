@@ -1,0 +1,3 @@
+# Данные и код хранятся с LF: иначе снимок «Әділет» не совпадёт с SHA-256 в data/source/manifest.json.
+* text=auto eol=lf
+*.cmd text eol=crlf

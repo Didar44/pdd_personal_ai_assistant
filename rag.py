@@ -1,0 +1,128 @@
+"""Нормализация запроса, извлечение пунктов и локальный (без LLM) ответ по найденному фрагменту."""
+import re
+
+from pdd import terms
+
+# ДТП описывают не только словами «ДТП» и «авария»: «сбил человека», «врезался», «наехал на пешехода».
+CRASH_QUERY = re.compile(r'\b(?:дтп|авар(?:и|ии|ию|ия|ией)|аври[яию]|дорожно[ -]транспортн\w* происшеств\w*|'
+                         r'сбил|сбила|сбили|сбит\w*|наехал\w*|наезд\w*|врезал\w*|въехал\w* в|'
+                         r'столкнул\w*|столкновени\w*|задел|задела|задели|протаранил\w*|стукнул\w*|'
+                         r'(?:разбил|помял|поцарапал)\w* (?:машин\w*|авто\w*|тачк\w*|бампер\w*|фар\w*|двер\w*)|'
+                         r'попал\w* под (?:машину|авто\w*|колеса))\b', re.I)
+INJURY = re.compile(r'\b(?:сбил\w* (?:человек\w*|пешеход\w*|ребен\w*|ребён\w*|девушк\w*|парн\w*|мужчин\w*|женщин\w*|'
+                    r'велосипедист\w*|бабушк\w*|дедушк\w*)|наехал\w* на (?:человек\w*|пешеход\w*|ребен\w*)|'
+                    r'наезд на пешеход\w*|сбит\w*|пострадал\w*|пострадавш\w*|ранен\w*|травм\w*|кров\w*|'
+                    r'без сознания|не дышит|переломал\w*|перелом\w*|погиб\w*)\b', re.I)
+NO_INJURY = re.compile(r'\b(?:нет пострадавших|пострадавших нет|никто не пострадал|без пострадавших|все целы)\b', re.I)
+SPELLING = ((r'\bсветафор(\w*)', r'светофор\1'), (r'\bперекрестак(\w*)', r'перекресток\1'),
+            (r'\bаври[яию]\b', 'авария'), (r'\bзебр\w*\b', 'пешеходный переход'))
+TOPIC = re.compile(r'\b(?:светофор\w*|регулировщик\w*|красн\w*|желт\w*|зелен\w*|перекрест\w*|'
+                   r'поворот\w*|разворот\w*|перестро\w*|обгон\w*|пешеход\w*|скорост\w*|'
+                   r'стоянк\w*|парков\w*|остановк\w*|знак\w*|разметк\w*|полос\w*|трамва\w*|'
+                   r'главн\w*|второстепенн\w*|маяк\w*|буксир\w*|переезд\w*|маневр\w*|дистанц\w*|'
+                   r'ремн\w*|перевоз\w*|автомагист\w*|шлагбаум\w*|самокат\w*|велосипед\w*|мопед\w*|'
+                   r'автобус\w*|шлем\w*|шин\w*|штраф\w*|страхов\w*|фар\w*|свет\w*|груз\w*|пассажир\w*)\b', re.I)
+# Безопасность важнее ранжирования: при ДТП всегда показываются пункты о действиях водителя и знаке аварийной остановки.
+CRASH_RULES = ('pdd-ru-9', 'pdd-ru-44', 'pdd-ru-45', 'pdd-ru-8')
+RULE_NUMBER = re.compile(r'\b(?:пункт[а-я]*|п\.)\s*(\d+(?:-\d+)?)\b', re.I)
+VAGUE = set(terms('так вот попал решить проблема помочь помоги ситуация знаю привет хочу разобраться пример '
+                  'совет подскажи расскажи объясни проще подробнее дальше'))
+EMERGENCY_SOURCE = {
+    'id': 'egov-dtp', 'title': 'eGov Казахстан · Что делать при ДТП',
+    'text': 'Официальная памятка об экстренной помощи и оформлении ДТП.',
+    'source_url': 'https://beta.egov.kz/situations/59/224?lang=ru',
+}
+
+
+def is_crash(question):
+    return bool(CRASH_QUERY.search(question))
+
+
+def has_injuries(question):
+    return bool(INJURY.search(question)) and not NO_INJURY.search(question)
+
+
+def passage(corpus, rule_id, needle):
+    """Фрагмент пункта, содержащий needle (например, подпункт 8 пункта 9 о действиях при ДТП)."""
+    rule = corpus.by_id[rule_id]
+    text = next((chunk['text'] for chunk in getattr(corpus, 'chunks', [])
+                 if chunk['rule_id'] == rule_id and needle in chunk['text']), rule['text'])
+    return {**rule, 'passage': text}
+
+
+def normalize(question):
+    question = question.lower().replace('ё', 'е')
+    for pattern, replacement in SPELLING:
+        question = re.sub(pattern, replacement, question)
+    return question
+
+
+def has_topic(question):
+    return bool(TOPIC.search(question) or RULE_NUMBER.search(question) or is_crash(question))
+
+
+def retrieve(corpus, query, limit=5, original=None):
+    number = RULE_NUMBER.search(query)
+    if number:
+        rule = corpus.by_id.get(f'pdd-ru-{number[1]}')
+        return [{**rule, 'passage': rule['text']}] if rule else []
+    if is_crash(query):
+        sources = [passage(corpus, 'pdd-ru-9', 'при дорожно-транспортном происшествии водитель'),
+                   passage(corpus, 'pdd-ru-44', 'дорожно-транспортном'), passage(corpus, 'pdd-ru-45', 'расстоянии'),
+                   passage(corpus, 'pdd-ru-8', 'пострадавших')]
+        if has_injuries(query):
+            sources.insert(3, passage(corpus, 'pdd-ru-12', 'после дорожно-транспортного происшествия'))
+        return sources
+    if not set(terms(query)) - VAGUE:
+        return []
+    return corpus.search(query, limit=limit, dense_query=original)
+
+
+def extract_answer(question, sources):
+    if not sources:
+        if RULE_NUMBER.search(question):
+            return 'Этого пункта нет в текущем корпусе. Проверьте номер или опишите ситуацию.'
+        return 'Уточните, о какой дорожной ситуации или пункте ПДД вы спрашиваете.'
+    rule = sources[0]
+    lines = [line for line in rule.get('passage', rule['text']).splitlines() if line.strip()]
+    query_words = set(terms(question)) - set(terms(rule['chapter']))
+    scored = [len(query_words.intersection(terms(line))) for line in lines]
+    best = max(range(len(lines)), key=scored.__getitem__)
+    if rule.get('kind') in ('sign', 'mark'):
+        # Запись знака: сначала название и значение, затем подходящее примечание; описание вида — служебное.
+        meaning = [line for line in rule['text'].splitlines() if line.strip() and not line.startswith('Как выглядит')]
+        extra = lines[best] if scored[best] >= 1 and lines[best] in meaning[1:] else ''
+        body = '\n'.join(filter(None, (meaning[0], extra)))
+    elif RULE_NUMBER.search(question) or scored[best] < 1:
+        body = '\n'.join(lines[:6])
+    else:
+        body = lines[best]
+        if best and lines[0].endswith(':'):
+            body = f'{lines[0]}\n{body}'
+    if rule.get('label'):
+        title = rule['label'][0].upper() + rule['label'][1:]
+        return f"{title}{' «' + rule['name'] + '»' if rule.get('name') and rule['name'] != 'Общие положения' else ''}" \
+               f" ({rule['chapter']})\n\n{body}"
+    return f"Пункт {rule['rule_number']} ПДД\n\n{body}"
+
+
+def injury_answer():
+    return ('Сразу звоните 112 — скорая помощь и полиция. Жизнь пострадавшего важнее всего остального.\n\n'
+            'Что требует пункт 9 (подпункт 8) от водителя, причастного к ДТП:\n'
+            '1. Немедленно остановитесь и не трогайте машину с места. Включите аварийную сигнализацию и выставьте '
+            'знак аварийной остановки: не ближе 15 м в населённом пункте и 30 м за его пределами (п. 45).\n'
+            '2. Окажите пострадавшему доврачебную помощь и вызовите скорую. В экстренном случае отправьте его в '
+            'больницу на попутной машине, а если это невозможно, отвезите сами. В больнице назовите свою фамилию и '
+            'номер машины, затем вернитесь на место происшествия.\n'
+            '3. Сообщите о ДТП в полицию, запишите фамилии и адреса очевидцев и ждите сотрудников. Не перемещайте '
+            'предметы, связанные с происшествием.\n'
+            '4. До освидетельствования нельзя употреблять алкоголь, наркотические или психотропные вещества (п. 12).\n\n'
+            'Уезжать с места ДТП нельзя: водитель обязан дождаться полиции.')
+
+
+def crash_answer():
+    return ('Если это произошло только что и есть пострадавшие или угроза жизни, сразу звоните 112.\n\n'
+            '1. Остановитесь, включите аварийную сигнализацию и выставьте знак аварийной остановки.\n'
+            '2. Не перемещайте предметы, связанные с ДТП. Сообщите о происшествии в полицию и '
+            'следуйте её указаниям.\n\n'
+            'Есть ли пострадавшие? От этого зависит, как оформлять происшествие.')

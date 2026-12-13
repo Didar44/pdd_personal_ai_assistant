@@ -1,0 +1,4 @@
+langgraph>=1,<2
+langchain-openai>=1,<2
+langchain-google-genai>=4,<5
+langchain-openrouter>=0.3,<1

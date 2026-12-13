@@ -1,0 +1,2 @@
+pymorphy3>=2,<3
+pymorphy3-dicts-ru

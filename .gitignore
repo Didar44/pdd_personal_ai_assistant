@@ -1,0 +1,6 @@
+.env
+__pycache__/
+.venv/
+.deps/
+# Отчёты прогонов; latest.json и кеш ответов модели нужны ноутбуку evaluation.ipynb.
+evaluation-runs/report-*.json

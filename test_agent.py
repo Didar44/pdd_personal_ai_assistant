@@ -1,0 +1,405 @@
+import base64
+import json
+import os
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from agent import CITATION, DASHES, StudyAgent
+from model import ModelClient, ModelUnavailable, google_error_notice
+from pdd import Corpus, load_jsonl
+
+
+def tool_call(name, arguments, call_id='call_ag_test'):
+    return {'tool_calls': [{'id': call_id, 'type': 'function',
+                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
+
+
+class StudyAgentTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.corpus = Corpus()
+        cls.practice = load_jsonl('practice_questions.jsonl')
+
+    def agent(self, model=None):
+        return StudyAgent(self.corpus, self.practice, model or Mock(chat_model=None))
+
+    def test_crash_typo_and_followup(self):
+        prompt = 'так вот попал аврию как можно решить проблему'
+        first = self.agent().run(prompt, [], {})
+        self.assertIn('112', first['text'])
+        self.assertEqual([item['id'] for item in first['sources']],
+                         ['pdd-ru-9', 'pdd-ru-44', 'pdd-ru-45', 'pdd-ru-8', 'egov-dtp'])
+        second = self.agent().run('А если никто не пострадал?', [{'role': 'user', 'content': prompt}], {})
+        self.assertIn('пункт 8', second['text'])
+
+    def test_crash_described_without_word_dtp(self):
+        for question in ('так сбил человека с авто что можно делать?', 'наехал на пешехода', 'сбили ребенка на зебре',
+                         'у меня кровь, разбил машину'):
+            with self.subTest(question=question):
+                result = self.agent().run(question, [], {})
+                self.assertEqual(result['mode'], 'local')
+                self.assertTrue(result['text'].startswith('Сразу звоните 112'))
+                self.assertIn('доврачебную помощь', result['text'])
+                self.assertEqual(result['sources'][0]['id'], 'pdd-ru-9')
+                self.assertIn('8) при дорожно-транспортном происшествии', result['sources'][0]['passage'])
+        for question in ('врезался в машину впереди', 'стукнул машину на парковке'):
+            with self.subTest(question=question):
+                self.assertIn('Есть ли пострадавшие?', self.agent().run(question, [], {})['text'])
+        calm = self.agent().run('помял бампер другому авто, все целы', [], {})
+        self.assertIn('пункт 8', calm['text'])
+        for question in ('Можно ли обгонять на переезде?', 'Можно ли стукнуть по рулю?'):
+            with self.subTest(question=question):
+                self.assertNotIn('112', self.agent().run(question, [], {})['text'])
+
+    def test_new_topic_and_its_followup_do_not_reuse_crash(self):
+        history = [{'role': 'user', 'content': 'Попал в аврию, что делать?'}]
+        question = 'А что такое светафор?'
+        switched = self.agent().run(question, history, {})
+        self.assertIn('светофор', switched['text'].lower())
+        self.assertEqual(switched['sources'][0]['id'], 'pdd-ru-23')
+        self.assertNotIn('112', switched['text'])
+        history.append({'role': 'user', 'content': question})
+        follow_up = self.agent().run('Объясни проще', history, {})
+        self.assertEqual(follow_up['sources'][0]['id'], 'pdd-ru-23')
+        red = self.agent().run('А что значит красный сигнал?', history, {})
+        self.assertEqual(red['sources'][0]['id'], 'pdd-ru-24')
+        self.assertIn('запрещает движение', red['text'])
+
+    def test_practice_uses_progress_and_hides_key(self):
+        result = self.agent().run('Покажи мой прогресс и подбери задание', [], {
+            'Маневрирование': {'right': 0, 'total': 3}, 'Перекрёстки': {'right': 3, 'total': 3},
+        })
+        self.assertEqual(result['practice']['topic'], 'Маневрирование')
+        self.assertNotIn('correct_index', result['practice'])
+        self.assertEqual(len(result['tools']), 2)
+
+    def test_definition_questions_use_term_passage(self):
+        result = self.agent().run('Что такое обгон?', [], {})
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-2')
+        self.assertIn('обгон - опережение', result['sources'][0]['passage'])
+        self.assertLess(len(result['sources'][0]['passage']), 1000)
+        gesture = self.agent().run('Что означает жест регулировщика руки в стороны?', [], {})
+        self.assertEqual(gesture['sources'][0]['id'], 'pdd-ru-33')
+
+    def test_review_mistakes_and_repeat_them_first(self):
+        agent = self.agent()
+        result = agent.run('Разбери мои ошибки', [], {'Обгон': {'right': 0, 'total': 1}}, ['practice-13'], ['practice-13'])
+        self.assertIn('Правильно: Нельзя', result['text'])
+        self.assertEqual([rule['id'] for rule in result['sources']], ['pdd-ru-81'])
+        profile = agent.profile({'Обгон': {'right': 0, 'total': 1}, 'Скорость': {'right': 0, 'total': 2}},
+                                ['practice-13'], ['practice-13', 'practice-10', 'practice-11'])
+        self.assertEqual(profile['weak_topics'][0], 'Скорость')
+        self.assertEqual(agent.recommend('', profile)['id'], 'practice-13')
+        self.assertEqual(agent.recommend('скорость', profile)['id'], 'practice-12')
+        empty = agent.run('Разбери мои ошибки', [], {}, [], [])
+        self.assertNotIn('Правильно:', empty['text'])
+
+    def test_profile_rejects_unknown_ids_and_reaches_model_prompt(self):
+        agent = self.agent()
+        profile = agent.profile({'Обгон': {'right': 1, 'total': 4}, 'Чужая тема': {'right': 0, 'total': 9}},
+                                ['practice-13', 'evil', 5], 'not-a-list')
+        self.assertEqual(profile['topics'], {'Обгон': {'right': 1, 'total': 4}})
+        self.assertEqual(profile['mistakes'], ['practice-13'])
+        self.assertIn('Слабые темы: Обгон', agent.instructions(profile))
+
+    def test_model_sees_passage_not_whole_rule(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [
+            tool_call('search_rules', {'query': 'что такое обгон'}),
+            {'content': 'Обгон — опережение с выездом из занимаемой полосы [pdd-ru-2].'},
+        ]
+        result = self.agent(model).run('Что такое обгон?', [], {})
+        self.assertEqual(result['mode'], 'llm')
+        tool_message = model.agent_message.call_args_list[1][0][0][-1]
+        sent = json.loads(tool_message['content'])['sources']
+        self.assertEqual(sent[0]['id'], 'pdd-ru-2')
+        self.assertLess(len(sent[0]['text']), 1600)
+        self.assertNotIn('passage', sent[0])
+
+    def test_model_answers_smalltalk_and_gets_context_before_first_call(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Привет! Я репетитор по ПДД Казахстана.'}]
+        hello = self.agent(model).run('просто привет кто ты спрашиваю', [], {})
+        self.assertEqual((hello['mode'], hello['sources']), ('llm', []))
+        self.assertEqual([message['role'] for message in model.agent_message.call_args[0][0]], ['system', 'user'])
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Обгон запрещён на переездах [pdd-ru-81].'}]
+        result = self.agent(model).run('Можно ли обгонять на переезде?', [], {})
+        self.assertEqual(model.agent_message.call_count, 1)
+        context = model.agent_message.call_args[0][0][1]
+        self.assertIn('Найденные пункты ПДД', context['content'])
+        self.assertIn('pdd-ru-81', context['content'])
+        self.assertEqual((result['mode'], result['sources'][0]['id']), ('llm', 'pdd-ru-81'))
+        self.assertIn('(п.\u00a081)', result['text'])
+
+    def test_model_handles_crash_but_112_is_guaranteed(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Остановитесь и окажите помощь пострадавшему [pdd-ru-9].'}]
+        result = self.agent(model).run('так сбил человека с авто что можно делать?', [], {})
+        self.assertEqual(result['mode'], 'llm')
+        self.assertTrue(result['text'].startswith('Сразу звоните 112'))
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-9')
+
+    def test_direct_lookup_and_missing_rule(self):
+        self.assertEqual(self.agent().run('Что означает пункт 24?', [], {})['sources'][0]['id'], 'pdd-ru-24')
+        missing = self.agent().run('Пункт 9999', [], {})
+        self.assertFalse(missing['sources'])
+        self.assertIn('нет в текущем корпусе', missing['text'])
+
+    def test_model_retries_empty_retrieval_and_uses_verified_source(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [
+            tool_call('search_rules', {'query': 'абракадабра'}, 'empty'),
+            tool_call('get_rule', {'number': '24'}, 'source'),
+            {'content': 'Мигающий жёлтый предупреждает об опасности [pdd-ru-24].'},
+        ]
+        result = self.agent(model).run('Что означает жёлтый мигающий?', [], {})
+        self.assertEqual(result['mode'], 'llm')
+        self.assertIn('(п.\u00a024)', result['text'])
+        self.assertEqual([rule['id'] for rule in result['sources']], ['pdd-ru-24'])
+        self.assertEqual(model.agent_message.call_count, 3)
+
+    def test_unknown_citation_is_removed_and_provider_failure_uses_local_answer(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Красный запрещает движение [pdd-ru-24], штраф [pdd-ru-99].'}]
+        result = self.agent(model).run('Расскажи про пункт 24', [], {})
+        self.assertEqual(result['mode'], 'llm')
+        self.assertNotIn('pdd-ru-99', result['text'])
+        self.assertEqual([rule['id'] for rule in result['sources']], ['pdd-ru-24'])
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [TimeoutError('Provider timed out')]
+        result = self.agent(model).run('Расскажи про пункт 24', [], {})
+        self.assertEqual(result['mode'], 'local')
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-24')
+
+    def test_gemini_billing_error_is_visible_without_provider_details(self):
+        class GoogleError(Exception):
+            code = 403
+            message = 'The Gemini API free tier is not available for this project. Private provider detail.'
+
+        model = Mock(chat_model='gemini-test')
+        model.agent_message.side_effect = ModelUnavailable(google_error_notice(GoogleError()))
+        result = self.agent(model).run('Что значит красный сигнал?', [], {})
+        self.assertEqual(result['mode'], 'local')
+        self.assertIn('недоступен бесплатный тариф', result['notice'])
+        self.assertNotIn('Private provider detail', result['notice'])
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-24')
+
+    def test_openrouter_selection_does_not_use_saved_google_key(self):
+        with patch.dict(os.environ, {'LLM_PROVIDER': 'openrouter', 'GOOGLE_API_KEY': 'test-google',
+                                     'OPENROUTER_API_KEY': '', 'LLM_BASE_URL': 'https://api.openai.com/v1'}):
+            model = ModelClient()
+            self.assertEqual(model.provider, 'openrouter')
+            self.assertIsNone(model.chat_model)
+            result = self.agent(model).run('Что значит красный сигнал?', [], {})
+            self.assertIn('OPENROUTER_API_KEY', result['notice'])
+            self.assertEqual(result['sources'][0]['id'], 'pdd-ru-24')
+
+    def test_groq_selection_routes_embeddings_elsewhere(self):
+        with patch.dict(os.environ, {'LLM_PROVIDER': 'groq', 'GROQ_API_KEY': 'gsk_test', 'GROQ_CHAT_MODEL': '',
+                                     'OPENROUTER_API_KEY': 'sk-or-test',
+                                     'LLM_EMBED_MODEL': 'nvidia/nemotron-3.5-embed-1b:free'}):
+            model = ModelClient()
+            self.assertEqual((model.provider, model.chat_model), ('groq', 'openai/gpt-oss-120b'))
+            self.assertEqual((model.embed_url, model.embed_key), ('https://openrouter.ai/api/v1', 'sk-or-test'))
+        with patch.dict(os.environ, {'LLM_PROVIDER': 'groq', 'GROQ_API_KEY': ''}):
+            model = ModelClient()
+            self.assertIsNone(model.chat_model)
+            self.assertIn('GROQ_API_KEY', model.setup_notice)
+
+    @unittest.skipUnless(find_spec('langchain_openai'), 'Requires langchain-openai')
+    def test_langchain_adapters_exchange_tools_over_http(self):
+        payloads = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                payloads.append(payload)
+                has_result = any(message['role'] == 'tool' for message in payload['messages'])
+                if has_result:
+                    message = {'content': 'Красный сигнал запрещает движение [pdd-ru-24].'}
+                else:
+                    message = tool_call('get_rule', {'number': '24'})
+                    message['content'] = None
+                data = json.dumps({'id': 'test-id', 'object': 'chat.completion', 'created': 1,
+                                   'system_fingerprint': None,
+                                   'model': 'test-model', 'choices': [{'index': 0,
+                                   'finish_reason': 'stop' if has_result else 'tool_calls',
+                                   'message': {'role': 'assistant', **message}}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                local_url = f'http://127.0.0.1:{server.server_port}/v1'
+                with patch.dict(os.environ, {'LLM_BASE_URL': local_url, 'LLM_PROVIDER': 'openai',
+                                           'LLM_CHAT_MODEL': 'test-model', 'LLM_API_KEY': '',
+                                           'GOOGLE_API_KEY': '', 'GEMINI_API_KEY': '',
+                                           'LANGSMITH_TRACING': 'false', 'NO_PROXY': '127.0.0.1'}):
+                    result = self.agent(ModelClient()).run('Что значит красный сигнал?', [], {})
+                if find_spec('langchain_openrouter'):
+                    from langchain_openrouter import ChatOpenRouter
+
+                    def local_openrouter(**kwargs):
+                        kwargs['base_url'] = local_url
+                        return ChatOpenRouter(**kwargs)
+
+                    with patch.dict(os.environ, {'LLM_PROVIDER': 'openrouter', 'OPENROUTER_API_KEY': 'test-openrouter',
+                                               'GOOGLE_API_KEY': 'test-google', 'LANGSMITH_TRACING': 'false',
+                                               'NO_PROXY': '127.0.0.1'}):
+                        with patch('langchain_openrouter.ChatOpenRouter', side_effect=local_openrouter):
+                            router_agent = self.agent(ModelClient())
+                            question = 'Что значит красный сигнал?'
+                            router_result = router_agent.run_model({'question': question, 'history': [],
+                                                                    'progress': router_agent.profile({})})
+                    self.assertEqual(router_result['mode'], 'llm')
+                    self.assertEqual(router_result['sources'][0]['id'], 'pdd-ru-24')
+                    self.assertTrue(payloads[2]['model'].endswith(':free'))
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result['mode'], 'llm')
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-24')
+        self.assertEqual(len(payloads), 4 if find_spec('langchain_openrouter') else 2)
+        self.assertTrue(payloads[0]['tools'])
+        tool_result = next(message for message in payloads[1]['messages'] if message['role'] == 'tool')
+        self.assertEqual(json.loads(tool_result['content'])['sources'][0]['id'], 'pdd-ru-24')
+
+    @unittest.skipUnless(find_spec('langchain_google_genai'), 'Requires langchain-google-genai')
+    def test_gemini_keeps_native_tool_call_and_returns_rag_answer(self):
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        payloads = []
+        signature = 'dGVzdC1zaWduYXR1cmU='
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                payloads.append(payload)
+                parts = [part for item in payload['contents'] for part in item['parts']]
+                if any('functionResponse' in part for part in parts):
+                    part = {'text': 'Красный запрещает движение [pdd-ru-24].'}
+                    reason = 'STOP'
+                else:
+                    part = {'functionCall': {'name': 'get_rule', 'args': {'number': '24'}},
+                            'thoughtSignature': signature}
+                    reason = 'STOP'
+                data = json.dumps({'candidates': [{'content': {'role': 'model', 'parts': [part]},
+                                                    'finishReason': reason, 'index': 0}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                def local_gemini(**kwargs):
+                    return ChatGoogleGenerativeAI(base_url=f'http://127.0.0.1:{server.server_port}', **kwargs)
+
+                with patch.dict(os.environ, {'LLM_PROVIDER': 'google', 'GOOGLE_API_KEY': 'test-only',
+                                           'GOOGLE_CHAT_MODEL': 'gemini-3.5-flash-lite',
+                                           'LANGSMITH_TRACING': 'false', 'NO_PROXY': '127.0.0.1'}):
+                    with patch('langchain_google_genai.ChatGoogleGenerativeAI', side_effect=local_gemini):
+                        result = self.agent(ModelClient()).run('Что значит красный сигнал?', [], {})
+            finally:
+                server.shutdown()
+                thread.join()
+
+        self.assertEqual(result['mode'], 'llm')
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-24')
+        self.assertEqual(len(payloads), 2)
+        parts = [part for item in payloads[1]['contents'] for part in item['parts']]
+        self.assertTrue(any(part.get('thoughtSignature') == signature for part in parts))
+        self.assertTrue(any('pdd-ru-24' in json.dumps(part['functionResponse'])
+                            for part in parts if 'functionResponse' in part))
+
+    def test_photo_description_drives_search_and_reaches_model(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Обгон на переезде запрещён [pdd-ru-81].'}]
+        photo = 'На фото железнодорожный переезд без шлагбаума, впереди медленно едет грузовик.'
+        result = self.agent(model).run('Можно ли здесь обгонять?', [], {}, photo=photo)
+        messages = model.agent_message.call_args[0][0]
+        self.assertTrue(any('pdd-ru-81' in message['content'] for message in messages if message['role'] == 'system'))
+        self.assertTrue(any(photo in message['content'] for message in messages if message['role'] == 'system'))
+        self.assertEqual(messages[-1], {'role': 'user', 'content': 'Можно ли здесь обгонять?'})
+        self.assertEqual(result['sources'][0]['id'], 'pdd-ru-81')
+
+    def test_photo_upload_is_validated(self):
+        from app import parse_image
+        png = 'data:image/png;base64,' + base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'0' * 64).decode()
+        self.assertEqual(parse_image(png), png)
+        self.assertIsNone(parse_image(None))
+        for bad in ('data:text/html;base64,PGI+', 'data:image/png;base64,@@@', 'https://example.com/a.png', 42):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_image(bad)
+
+    def test_citation_variants_from_models(self):
+        # Модели пишут ссылки с пробелами, жирным шрифтом и неразрывными дефисами — все варианты должны распознаваться.
+        text = 'а [pdd\u2011ru\u20112]. б [ pdd-ru-9 ] в [**pdd-ru-12-3**] г 【pdd-ru-81】 д [\u200bpdd-ru-145]'
+        text = CITATION.sub(lambda match: f"[{DASHES.sub('-', match[1])}]", text)
+        self.assertEqual(CITATION.findall(text), ['pdd-ru-2', 'pdd-ru-9', 'pdd-ru-12-3', 'pdd-ru-81', 'pdd-ru-145'])
+
+    def test_appendix_signs_and_markings_are_parsed(self):
+        from collect import extract_appendices
+        html = (Path(__file__).parent / 'data' / 'source' / 'adilet-534-ru.html').read_text(encoding='utf-8')
+        entries = {entry['id']: entry for entry in extract_appendices(html, '2026-12-12')}
+        self.assertEqual(entries['pdd-sign-2.5']['name'], 'Движение без остановки запрещено')
+        # Примечание «Знак 2.5 может быть установлен…» относится к самому знаку.
+        self.assertIn('перед железнодорожным переездом', entries['pdd-sign-2.5']['text'])
+        self.assertEqual(entries['pdd-sign-1.4.1']['numbers'], [f'1.4.{n}' for n in range(1, 7)])
+        self.assertEqual(entries['pdd-sign-4.1.1']['label'], 'знаки 4.1.1–4.1.6')
+        self.assertIn('Линии 1.1 - 1.3 пересекать запрещается', entries['pdd-mark-1']['text'])
+        # Пункт перечня «3.1 - 3.3, … - на маршрутные…» — не описание знака 3.1.
+        self.assertNotIn('маршрутные', entries['pdd-sign-3.1']['text'])
+
+    def test_sign_found_by_number_by_slang_and_by_photo_description(self):
+        for question, expected in (('Что означает знак 2.4?', 'pdd-sign-2.4'), ('что значит знак кирпич', 'pdd-sign-3.1'),
+                                   ('Красный восьмиугольный знак с белой надписью STOP', 'pdd-sign-2.5'),
+                                   ('Синий круглый знак с красной каймой и красным крестом', 'pdd-sign-3.27'),
+                                   ('Можно ли пересекать разметку 1.1?', 'pdd-mark-1.1')):
+            with self.subTest(question=question):
+                self.assertEqual(self.corpus.search(question)[0]['id'], expected)
+        # Вопросы не о знаках ищут по основному тексту так же, как без приложений.
+        self.assertEqual(self.corpus.search('Горит красный, перед перекрёстком есть стоп-линия')[0]['id'], 'pdd-ru-98')
+
+    def test_sign_citation_and_lookup(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Это знак «Движение без остановки запрещено» [pdd-sign-2.5].'}]
+        result = self.agent(model).run('Что означает знак 2.5?', [], {})
+        self.assertIn('(знак 2.5)', result['text'])
+        self.assertEqual(result['sources'][0]['id'], 'pdd-sign-2.5')
+        found = self.agent().execute('get_rule', {'number': 'разметка 1.14.2'}, {})['sources']
+        self.assertEqual(found[0]['id'], 'pdd-mark-1.14.1')
+
+
+    def test_complaint_in_local_mode_is_not_treated_as_rule_question(self):
+        # Реплика «почему ты про пункт 20, я спрашивал о другом» — не запрос пункта 20.
+        history = [{'role': 'user', 'content': 'Когда можно ехать на жёлтый?'}]
+        result = self.agent().run('почему ты сейчас мне отправляешь про пункт 20 если я спрашивал вообще о другом?',
+                                  history, {})
+        self.assertEqual(result['sources'], [])
+        self.assertIn('Напишите вопрос целиком', result['text'])
+        # С темой ПДД это вопрос, а не жалоба.
+        self.assertTrue(self.agent().run('Не понял, можно ли обгонять на мосту?', [], {})['sources'])
+        self.assertEqual(self.agent().run('Что говорит пункт 20?', [], {})['sources'][0]['id'], 'pdd-ru-20')
+
+if __name__ == '__main__':
+    unittest.main()
