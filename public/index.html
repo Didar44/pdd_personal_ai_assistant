@@ -14,38 +14,56 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="ПДД Практика — на главную">
+    <a id="brand" class="brand" href="#practice" aria-label="Открыть тренажёр" data-i18n-aria="openTrainer" title="Тренажёр" data-i18n-title="trainer" aria-pressed="false">
       <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="9" y="2" width="14" height="28" rx="5"/><circle cx="16" cy="9" r="3" fill="#ef4d4d"/><circle cx="16" cy="16" r="3" fill="#f5a524"/><circle cx="16" cy="23" r="3" fill="#2fbf71"/></svg>
-      <span>ПДД Практика</span>
-      <small>Казахстан</small>
+      <span data-i18n="brandName">ПДД Практика</span>
+      <small data-i18n="brandSub">Казахстан</small>
     </a>
     <div class="topbar-actions">
-      <span class="lang" title="Язык интерфейса">RU</span>
+      <div class="lang-switch" role="group" aria-label="Язык интерфейса" data-i18n-aria="langLabel">
+        <button type="button" data-lang="kk" lang="kk" aria-pressed="false" title="Қазақша">KZ</button>
+        <button type="button" data-lang="ru" lang="ru" aria-pressed="true" title="Русский">RU</button>
+        <button type="button" data-lang="en" lang="en" aria-pressed="false" title="English">EN</button>
+      </div>
       <button id="theme-toggle" class="icon-button" type="button" aria-label="Тёмная тема" aria-pressed="false">
         <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
         <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
-      <button id="mistakes-bell" class="icon-button" type="button" aria-label="Разобрать мои ошибки">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16ZM10 20.5a2 2 0 0 0 4 0"/></svg>
-        <span id="mistakes-count" class="badge" hidden></span>
-      </button>
-      <a id="avatar" class="avatar" href="#practice" title="Ваш прогресс">—</a>
+      <div class="profile">
+        <button id="profile-button" class="avatar" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="profile-menu" aria-label="Профиль" data-i18n-aria="profile" title="Профиль" data-i18n-title="profile">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg>
+        </button>
+        <div id="profile-menu" class="profile-menu" hidden>
+          <div class="profile-head">
+            <span class="profile-pic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg></span>
+            <div><strong data-i18n="profileTitle">Мой профиль</strong><small data-i18n="profileSub">Подготовка к экзамену по ПДД</small></div>
+          </div>
+          <dl class="profile-stats">
+            <div><dt data-i18n="accuracy">Точность</dt><dd id="stat-accuracy">—</dd></div>
+            <div><dt data-i18n="solved">Решено</dt><dd id="stat-solved">0</dd></div>
+            <div><dt data-i18n="toReview">На повторе</dt><dd id="stat-mistakes">0</dd></div>
+          </dl>
+          <button id="profile-trainer" class="menu-item" type="button" data-i18n="openTrainer">Открыть тренажёр</button>
+          <button id="profile-review" class="menu-item" type="button" data-i18n="reviewMistakes">Разобрать мои ошибки</button>
+          <button id="reset-progress" class="menu-item danger" type="button" data-i18n="resetProgress" hidden>Сбросить прогресс</button>
+        </div>
+      </div>
     </div>
   </header>
 
   <div class="layout">
     <aside class="card sidebar" aria-labelledby="chats-title">
-      <button id="new-chat" class="new-chat" type="button"><span aria-hidden="true">+</span> Новый чат</button>
-      <h2 id="chats-title">Чаты</h2>
-      <p id="chats-group" class="group-label" hidden>Недавние</p>
+      <button id="new-chat" class="new-chat" type="button"><span aria-hidden="true">+</span> <b data-i18n="newChat">Новый чат</b></button>
+      <h2 id="chats-title" data-i18n="chats">Чаты</h2>
+      <p id="chats-group" class="group-label" hidden data-i18n="recent">Недавние</p>
       <ul id="chat-list" class="chat-list"></ul>
-      <p id="chats-empty" class="sidebar-empty">Здесь появятся ваши разговоры.</p>
-      <p class="sidebar-note">Чаты хранятся только в этом браузере. Без новых сообщений 30 дней они удаляются автоматически.</p>
+      <p id="chats-empty" class="sidebar-empty" data-i18n="chatsEmpty">Здесь появятся ваши разговоры.</p>
+      <p class="sidebar-note" data-i18n="chatsNote">Чаты хранятся только в этом браузере. Без новых сообщений 30 дней они удаляются автоматически.</p>
     </aside>
 
     <main class="chat-column">
       <h1 id="chat-title">Новый чат</h1>
-      <section class="card chat-card" aria-labelledby="chat-title">
+      <section id="chat-view" class="card chat-card" aria-labelledby="chat-title">
         <div id="intro" class="intro">
           <svg class="scene" viewBox="0 0 800 220" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
             <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--sky1)"/><stop offset="1" stop-color="var(--sky2)"/></linearGradient></defs>
@@ -67,57 +85,59 @@
               <path fill="#ef4d4d" d="M7 3h2v2H7z"/><path fill="#f5a524" d="M7 7h2v2H7z"/><path fill="#2fbf71" d="M7 11h2v2H7z"/>
               <path fill="var(--ink)" d="M5 8h1v1H5zM10 8h1v1h-1z"/><path fill="#ff9db0" d="M5 9h1v1H5zM10 9h1v1h-1z"/>
             </svg>
-            <div><h2>Чем помочь?</h2><p>Спросите о ПДД Казахстана: сигналы, манёвры, стоянка, действия при ДТП. Можно приложить фото знака, перекрёстка или билета — или попросить подобрать задачу.</p></div>
+            <div><h2 data-i18n="helloTitle">Чем помочь?</h2><p data-i18n="helloText">Спросите о ПДД Казахстана: сигналы, манёвры, стоянка, действия при ДТП. Можно приложить фото знака, перекрёстка или билета — или попросить подобрать задачу.</p></div>
           </div>
-          <p class="section-label">Популярные вопросы</p>
-          <div class="tabs" role="tablist" aria-label="Темы вопросов">
-            <button type="button" role="tab" class="tab" aria-selected="true" data-filter="all">Все</button>
-            <button type="button" role="tab" class="tab" aria-selected="false" data-filter="rules">Правила</button>
-            <button type="button" role="tab" class="tab" aria-selected="false" data-filter="crash">ДТП</button>
-            <button type="button" role="tab" class="tab" aria-selected="false" data-filter="study">Учёба</button>
+          <p class="section-label" data-i18n="popular">Популярные вопросы</p>
+          <div class="tabs" role="tablist" aria-label="Темы вопросов" data-i18n-aria="topicsAria">
+            <button type="button" role="tab" class="tab" aria-selected="true" data-filter="all" data-i18n="tabAll">Все</button>
+            <button type="button" role="tab" class="tab" aria-selected="false" data-filter="rules" data-i18n="tabRules">Правила</button>
+            <button type="button" role="tab" class="tab" aria-selected="false" data-filter="crash" data-i18n="tabCrash">ДТП</button>
+            <button type="button" role="tab" class="tab" aria-selected="false" data-filter="study" data-i18n="tabStudy">Учёба</button>
           </div>
-          <div class="suggestions" id="suggestions" aria-label="Быстрые вопросы">
-            <button type="button" class="chip" data-cat="rules" data-prompt="Что такое обгон?">Что такое обгон?</button>
-            <button type="button" class="chip" data-cat="rules" data-prompt="Что означает мигающий жёлтый сигнал светофора?">Что значит мигающий жёлтый?</button>
-            <button type="button" class="chip" data-cat="rules" data-prompt="Где запрещена остановка?">Где запрещена остановка?</button>
-            <button type="button" class="chip" data-cat="crash" data-prompt="Что делать после ДТП?">Что делать после ДТП?</button>
-            <button type="button" class="chip" data-cat="crash" data-prompt="Сбил пешехода, что делать?">Сбил пешехода — что делать?</button>
-            <button type="button" class="chip" data-cat="study" data-prompt="Покажи мой прогресс и подбери задание">Подбери мне задание</button>
-            <button type="button" class="chip" data-cat="study" data-prompt="Разбери мои ошибки">Разбери мои ошибки</button>
-            <button type="button" class="chip" data-cat="study" data-action="photo">Спросить по фото</button>
+          <div class="suggestions" id="suggestions" aria-label="Быстрые вопросы" data-i18n-aria="quickAria">
+            <button type="button" class="chip" data-cat="rules" data-prompt="Что такое обгон?" data-prompt-key="overtakePrompt" data-i18n="overtake">Что такое обгон?</button>
+            <button type="button" class="chip" data-cat="rules" data-prompt="Что означает мигающий жёлтый сигнал светофора?" data-prompt-key="flashingPrompt" data-i18n="flashing">Что значит мигающий жёлтый?</button>
+            <button type="button" class="chip" data-cat="rules" data-prompt="Где запрещена остановка?" data-prompt-key="stoppingPrompt" data-i18n="stopping">Где запрещена остановка?</button>
+            <button type="button" class="chip" data-cat="crash" data-prompt="Что делать после ДТП?" data-prompt-key="afterCrashPrompt" data-i18n="afterCrash">Что делать после ДТП?</button>
+            <button type="button" class="chip" data-cat="crash" data-prompt="Сбил пешехода, что делать?" data-prompt-key="pedestrianPrompt" data-i18n="pedestrian">Сбил пешехода — что делать?</button>
+            <button type="button" class="chip" data-cat="study" data-prompt="Покажи мой прогресс и подбери задание" data-prompt-key="pickTaskPrompt" data-i18n="pickTask">Подбери мне задание</button>
+            <button type="button" class="chip" data-cat="study" data-prompt="Разбери мои ошибки" data-prompt-key="reviewPrompt" data-i18n="review">Разбери мои ошибки</button>
+            <button type="button" class="chip" data-cat="study" data-action="photo" data-i18n="askPhoto">Спросить по фото</button>
           </div>
         </div>
-        <div id="chat-log" class="chat-log" role="log" aria-label="История чата"></div>
+        <div id="chat-log" class="chat-log" role="log" aria-label="История чата" data-i18n-aria="chatLogAria"></div>
         <p id="chat-status" class="status" role="status"></p>
         <form id="ask-form" class="composer">
           <div id="attachment" class="attachment" hidden>
-            <img id="attachment-preview" alt="Приложенное фото">
-            <button id="remove-photo" type="button" aria-label="Убрать фото">×</button>
+            <img id="attachment-preview" alt="Приложенное фото" data-i18n-alt="photoAlt">
+            <button id="remove-photo" type="button" aria-label="Убрать фото" data-i18n-aria="removePhoto">×</button>
           </div>
-          <label for="question" class="visually-hidden">Ваш вопрос</label>
-          <textarea id="question" name="question" maxlength="500" rows="2" placeholder="Спросите о ПДД или приложите фото знака, перекрёстка, билета"></textarea>
+          <label for="question" class="visually-hidden" data-i18n="questionLabel">Ваш вопрос</label>
+          <textarea id="question" name="question" maxlength="500" rows="2" data-i18n-placeholder="placeholder" placeholder="Спросите о ПДД или приложите фото знака, перекрёстка, билета"></textarea>
           <input id="photo-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
-          <button id="attach" class="attach" type="button" aria-label="Приложить фото" title="Приложить фото (можно вставить через Ctrl+V или перетащить)">
+          <button id="attach" class="attach" type="button" aria-label="Приложить фото" data-i18n-aria="attach" data-i18n-title="attachTitle" title="Приложить фото (можно вставить через Ctrl+V или перетащить)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.4 19.6a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
           </button>
-          <button class="send" aria-label="Отправить" disabled>
+          <button class="send" aria-label="Отправить" data-i18n-aria="send" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
           </button>
         </form>
       </section>
+      <section id="practice" class="card practice" aria-labelledby="chat-title" hidden>
+        <div class="practice-head">
+          <button id="back-to-chat" class="back" type="button"><span aria-hidden="true">←</span> <span data-i18n="backToChat">Назад к чату</span></button>
+          <span id="round-label" class="round-label"></span>
+        </div>
+        <div class="track" aria-hidden="true"><span id="progress-bar"></span></div>
+        <p id="progress" class="muted" aria-live="polite"></p>
+        <ul id="topic-stats" class="topic-stats" aria-label="Результаты по темам" data-i18n-aria="topicResults"></ul>
+        <div id="quiz"></div>
+        <p id="feedback" role="status"></p>
+        <div id="quiz-sources"></div>
+        <button id="next" class="primary" type="button" hidden data-i18n="nextTask">Следующая задача</button>
+      </section>
     </main>
 
-    <aside id="practice" class="card practice" aria-labelledby="practice-title">
-      <h2 id="practice-title">Тренажёр</h2>
-      <div class="track" aria-hidden="true"><span id="progress-bar"></span></div>
-      <p id="progress" class="muted" aria-live="polite"></p>
-      <ul id="topic-stats" class="topic-stats" aria-label="Результаты по темам"></ul>
-      <div id="quiz"></div>
-      <p id="feedback" role="status"></p>
-      <div id="quiz-sources"></div>
-      <button id="next" class="primary" type="button" hidden>Следующая задача</button>
-      <button id="reset-progress" class="link-button" type="button" hidden>Сбросить прогресс</button>
-    </aside>
   </div>
 </body>
 </html>

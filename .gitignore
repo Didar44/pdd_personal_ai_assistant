@@ -4,3 +4,5 @@ __pycache__/
 .deps/
 # Отчёты прогонов; latest.json и кеш ответов модели нужны ноутбуку evaluation.ipynb.
 evaluation-runs/report-*.json
+# Вопросы, которые модель составила для «Нового тренажёра»: нужны серверу, чтобы проверять ответы.
+data/generated_questions.jsonl

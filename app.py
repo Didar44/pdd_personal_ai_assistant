@@ -10,10 +10,12 @@ from urllib.parse import urlsplit
 from model import IMAGE_TYPES, Embedder, ModelClient, ModelUnavailable
 from agent import StudyAgent
 from pdd import Corpus, ROOT, load_jsonl
+from quizgen import QuizGenerator
 
 ASSETS = {
     '/': ('index.html', 'text/html'),
     '/app.js': ('app.js', 'text/javascript'),
+    '/i18n.js': ('i18n.js', 'text/javascript'),
     '/style.css': ('style.css', 'text/css'),
 }
 
@@ -62,6 +64,7 @@ def build_server(host='127.0.0.1', port=None):
     practice = load_jsonl('practice_questions.jsonl')
     quiz = {item['id']: item for item in practice}
     agent = StudyAgent(corpus, practice, model)
+    generator = QuizGenerator(corpus, practice)
     settings_file = ROOT / '.env'
     settings_lock = Lock()
 
@@ -107,7 +110,7 @@ def build_server(host='127.0.0.1', port=None):
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            if path not in {'/api/chat', '/api/ask', '/api/grade'}:
+            if path not in {'/api/chat', '/api/ask', '/api/grade', '/api/practice/new'}:
                 return self.send_json(404, {'error': 'Страница не найдена.'})
             try:
                 size = int(self.headers.get('Content-Length', '0'))
@@ -121,6 +124,8 @@ def build_server(host='127.0.0.1', port=None):
                 return self.send_json(400, {'error': 'Некорректный запрос.'})
             if path in {'/api/chat', '/api/ask'}:
                 return self.ask(data)
+            if path == '/api/practice/new':
+                return self.new_practice(data)
             return self.grade(data)
 
         def ask(self, data):
@@ -153,9 +158,22 @@ def build_server(host='127.0.0.1', port=None):
                 result = {**result, 'photo': photo}
             return self.send_json(200, result)
 
+        def new_practice(self, data):
+            """Новый раунд тренажёра: модель составляет вопросы по пунктам, которых ученик ещё не встречал."""
+            exclude = data.get('exclude', [])
+            lang = data.get('lang', 'ru')
+            if not isinstance(exclude, list) or len(exclude) > 500 or lang not in {'ru', 'kk', 'en'}:
+                return self.send_json(400, {'error': 'Некорректный запрос.'})
+            try:
+                questions = generator.generate(current_agent().model, exclude, lang)
+            except ModelUnavailable as error:
+                return self.send_json(502, {'error': str(error)})
+            return self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options', 'rule_ids')}
+                                        for item in questions])
+
         def grade(self, data):
             question_id = data.get('id')
-            item = quiz.get(question_id) if isinstance(question_id, str) else None
+            item = (quiz.get(question_id) or generator.items.get(question_id)) if isinstance(question_id, str) else None
             choice = data.get('choice')
             if not item or type(choice) is not int or not 0 <= choice < len(item['options']):
                 return self.send_json(400, {'error': 'Выберите один из предложенных вариантов.'})

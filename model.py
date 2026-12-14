@@ -229,7 +229,7 @@ class ModelClient:
             raise ValueError('Модель вернула пустой ответ.')
         return content.strip()
 
-    def agent_message(self, messages, tools):
+    def agent_message(self, messages, tools, max_tokens=None):
         try:
             from langchain_core.messages import convert_to_openai_messages
             from langsmith import tracing_context
@@ -253,7 +253,12 @@ class ModelClient:
         try:
             with tracing_context(enabled=self.trace_enabled, client=self.trace_client if self.trace_enabled else None,
                                  project_name=self.trace_project):
-                client = self.chat_client.bind_tools(tools, tool_choice='auto') if tools else self.chat_client
+                client = self.chat_client
+                if max_tokens:
+                    # Длинные ответы (например, набор новых задач) не помещаются в обычный лимит OpenRouter.
+                    field = 'max_output_tokens' if self.provider == 'google' else 'max_tokens'
+                    client = client.model_copy(update={field: max_tokens})
+                client = client.bind_tools(tools, tool_choice='auto') if tools else client
                 try:
                     reply = client.invoke(messages)
                 except provider_errors as error:
