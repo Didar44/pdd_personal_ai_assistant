@@ -1,0 +1,33 @@
+# Деплой на Render (render.com → New → Blueprint). Ключи API вводятся в панели Render, не в репозитории.
+services:
+  - type: web
+    name: pdd-practice
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt -r requirements-agent.txt
+    startCommand: python -X utf8 app.py
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: HOST
+        value: 0.0.0.0
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_CHAT_MODEL
+        value: openai/gpt-oss-120b
+      - key: LLM_EMBED_MODEL
+        value: nvidia/nemotron-3.5-embed-1b:free
+      - key: OPENROUTER_CHAT_MODEL
+        value: nvidia/nemotron-3-ultra-550b-a55b:free
+      - key: GOOGLE_CHAT_MODEL
+        value: gemini-3.5-flash-lite
+      - key: LANGSMITH_TRACING
+        value: "false"
+      # Секреты: Render спросит их при создании Blueprint.
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false

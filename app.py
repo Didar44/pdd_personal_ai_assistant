@@ -2,6 +2,7 @@ import base64
 import binascii
 import json
 import logging
+import os
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
@@ -188,7 +189,8 @@ def build_server(host='127.0.0.1', port=None):
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
     try:
-        server = build_server()
+        # На хостинге (Render) сервер должен слушать все адреса: HOST=0.0.0.0; локально — только этот компьютер.
+        server = build_server(host=os.environ.get('HOST', '127.0.0.1'))
     except OSError as error:
         if getattr(error, 'winerror', None) == 10048 or error.errno in (48, 98):
             raise SystemExit('Порт уже занят: скорее всего, сервер ПДД Практика уже запущен в другом окне. '
