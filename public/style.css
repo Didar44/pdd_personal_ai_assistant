@@ -239,6 +239,10 @@ p:empty { display: none; }
 .chart-value { fill: var(--ink); font-size: 11px; font-weight: 650; font-family: inherit; }
 .chart-track { fill: var(--surface-2); }
 .chart-axis { stroke: var(--line); stroke-width: 1; }
+/* На широком экране график занимает всю ширину карточки; на узком не сжимается ниже удобочитаемого
+   размера, а вместо этого аккуратно прокручивается внутри своей карточки по горизонтали. */
+.chart-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.chart-scroll svg { min-width: 480px; display: block; }
 
 /* Экзамен-симулятор */
 .exam[hidden] { display: none; }

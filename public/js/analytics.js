@@ -16,6 +16,15 @@ function el(tag, className, text) {
   return node;
 }
 
+// На узких экранах график не сжимается (мелкий текст стал бы нечитаемым) — у него есть минимальная
+// ширина, а когда она не помещается, появляется горизонтальная прокрутка внутри карточки, а не всей
+// страницы: обычный, доступный с тачскрина способ показать насыщенные данными графики на телефоне.
+function chartWrap(svg) {
+  const wrap = el('div', 'chart-scroll');
+  wrap.append(svg);
+  return wrap;
+}
+
 function statCard(label, value, hint) {
   const card = el('div', 'stat-card');
   card.append(el('p', 'stat-card-label', label), el('p', 'stat-card-value', value));
@@ -52,9 +61,9 @@ function renderTopicChart() {
     section.append(el('p', 'muted', t('analytics.empty')));
     return section;
   }
-  section.append(horizontalBarChart({
+  section.append(chartWrap(horizontalBarChart({
     items, max: 100, colorOf: item => statusColor(item.value / 100), valueText: item => `${item.value}%`,
-  }));
+  })));
   return section;
 }
 
@@ -78,7 +87,7 @@ function renderTrend() {
     section.append(el('p', 'muted', t('analytics.trendEmpty')));
     return section;
   }
-  section.append(trendLine({ points, max: 100, valueText: point => `${point.value}%` }));
+  section.append(chartWrap(trendLine({ points, max: 100, valueText: point => `${point.value}%` })));
   return section;
 }
 
@@ -97,7 +106,7 @@ function renderActivity() {
     section.append(el('p', 'muted', t('analytics.empty')));
     return section;
   }
-  section.append(horizontalBarChart({ items, colorOf: () => cssVar('--accent'), valueText: item => String(item.value) }));
+  section.append(chartWrap(horizontalBarChart({ items, colorOf: () => cssVar('--accent'), valueText: item => String(item.value) })));
   return section;
 }
 
