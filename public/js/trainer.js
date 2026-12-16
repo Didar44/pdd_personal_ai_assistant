@@ -11,6 +11,7 @@ let progress, quiz, feedback, quizSources, next, topicStats, resetProgressButton
   statAccuracy, statSolved, statMistakes;
 let setupToggle, setupPanel, setupCount, setupTopic, setupDifficulty, setupStart, setupError;
 let selectedCount = 10, selectedDifficulty = 'any';
+let askAssistant = () => {}; // из app.js — задаёт вопрос в чате; здесь не импортируем chat.js напрямую (цикл)
 
 export let baseQuestions = [];
 let round = loadRound();
@@ -201,6 +202,13 @@ function button(label, className, onClick) {
   return element;
 }
 
+// «Почему это неверно?» — переходит в чат с вопросом, который уже содержит выбранный и правильный
+// варианты, чтобы модель объясняла именно эту ошибку, а не искала контекст заново.
+function whyWrongButton(question, chosenOption, correctOption) {
+  return button(t('action.whyWrong'), 'link-button',
+    () => askAssistant(t('action.whyWrongPrompt', question, chosenOption, correctOption)));
+}
+
 function newTrainerButton(className = 'secondary') {
   const element = button(t('newTrainer'), className, () => startNewRound(element));
   return element;
@@ -381,6 +389,7 @@ async function submitChoice(choice, buttons) {
     buttons[result.correctIndex].classList.add('correct');
     if (!result.correct) buttons[choice].classList.add('incorrect');
     showSources(quizSources, result.sources);
+    if (!result.correct) quizSources.append(whyWrongButton(current.question, current.options[choice], current.options[result.correctIndex]));
     const finished = roundQuestions().every(isAnswered);
     next.textContent = finished ? t('showResults') : t('nextTask');
     next.hidden = false;
@@ -441,7 +450,8 @@ function initSetupPanel() {
   ));
 }
 
-export async function initTrainer() {
+export async function initTrainer(injectedAskAssistant) {
+  if (injectedAskAssistant) askAssistant = injectedAskAssistant;
   progress = document.querySelector('#progress');
   quiz = document.querySelector('#quiz');
   feedback = document.querySelector('#feedback');

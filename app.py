@@ -119,6 +119,13 @@ def build_server(host='127.0.0.1', port=None):
                 # Полный список тем (готовые задачи + темы, которые может выдать генератор): нужен
                 # дашборду для расчёта «охвата тем» и разделу «Тренировка по темам».
                 self.send_json(200, sorted(agent.topics))
+            elif path == '/api/signs/flashcards':
+                # Знаки, для которых есть описание внешнего вида (31 шт.) — для текстовых флеш-карточек
+                # в Центре визуального распознавания. Картинок знаков в проекте нет (см. collect.py),
+                # поэтому карточки построены на описании, а не на фото.
+                self.send_json(200, [{'id': rule['id'], 'numbers': rule['numbers'], 'name': rule['name'],
+                                      'appearance': rule['appearance']}
+                                     for rule in corpus.rules if rule.get('kind') == 'sign' and 'appearance' in rule])
             else:
                 self.send_json(404, {'error': 'Страница не найдена.'})
 
@@ -176,17 +183,21 @@ def build_server(host='127.0.0.1', port=None):
             """Новый раунд тренажёра: модель составляет вопросы по пунктам, которых ученик ещё не встречал.
 
             count и topic — для Центра тренировок (Быстрая тренировка/Тренировка по темам): ограничивают
-            размер набора и тему пунктов; без них раунд как раньше — по всем темам, ROUND_SIZE вопросов."""
+            размер набора и тему пунктов. rule_id — для «Создать вопрос по этому пункту» в чате (Фаза 7):
+            один вопрос по конкретному процитированному пункту вместо подбора по теме. Без всего этого
+            раунд как раньше — по всем темам, ROUND_SIZE вопросов."""
             exclude = data.get('exclude', [])
             lang = data.get('lang', 'ru')
             count = data.get('count', ROUND_SIZE)
             topic = data.get('topic') or None
+            rule_id = data.get('rule_id') or None
             if (not isinstance(exclude, list) or len(exclude) > 500 or lang not in {'ru', 'kk', 'en'}
                     or type(count) is not int or count not in {5, 10, 20}
-                    or (topic is not None and (not isinstance(topic, str) or len(topic) > 100))):
+                    or (topic is not None and (not isinstance(topic, str) or len(topic) > 100))
+                    or (rule_id is not None and (not isinstance(rule_id, str) or len(rule_id) > 60))):
                 return self.send_json(400, {'error': 'Некорректный запрос.'})
             try:
-                questions = generator.generate(current_agent().model, exclude, lang, count, topic=topic)
+                questions = generator.generate(current_agent().model, exclude, lang, count, topic=topic, rule_id=rule_id)
             except ModelUnavailable as error:
                 return self.send_json(502, {'error': str(error)})
             except ValueError as error:

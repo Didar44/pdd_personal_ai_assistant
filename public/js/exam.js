@@ -16,6 +16,7 @@ const COUNT_OPTIONS = [10, 20, 30, 40];
 const THRESHOLD_OPTIONS = [60, 70, 80, 90];
 
 let root, setView;
+let askAssistant = () => {};
 let session = loadSession();
 let timerHandle = null;
 let setupChoice = { count: 20, timerEnabled: false, timerMinutes: 20, passThreshold: 70 };
@@ -326,6 +327,11 @@ function renderResults(entry) {
       const sources = el('div');
       renderSources(sources, item.sources ?? []);
       li.append(sources);
+      if (item.choice != null) {
+        li.append(button(t('action.whyWrong'), 'link-button', () => askAssistant(
+          t('action.whyWrongPrompt', item.question.question, item.question.options[item.choice], item.question.options[item.correctIndex]),
+        )));
+      }
       list.append(li);
     }
     wrap.append(list);
@@ -343,7 +349,8 @@ export function renderCurrent() {
   else renderSetup();
 }
 
-export function initExam(injectedSetView) {
+export function initExam(injectedSetView, injectedAskAssistant) {
   setView = injectedSetView;
+  if (injectedAskAssistant) askAssistant = injectedAskAssistant;
   root = document.querySelector('#exam-view');
 }

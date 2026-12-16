@@ -3,7 +3,7 @@ import { request } from './api.js';
 import { readJSON, writeJSON, readRaw, writeRaw } from './storage.js';
 import { baseQuestions, showQuiz, grading } from './trainer.js';
 import { history, journal } from './state.js';
-import { renderSources } from './sources.js';
+import { renderSources, openSourceModal } from './sources.js';
 
 const CHATS_KEY = 'pdd-chats-v1';
 const ACTIVE_CHAT_KEY = 'pdd-active-chat';
@@ -29,21 +29,49 @@ function saveChats() {
 
 const showSources = renderSources;
 
-// Модель отвечает в Markdown: **жирный** превращается в <strong>, маркеры списков — в «•». Только текстовые узлы, без innerHTML.
-function appendFormatted(container, text) {
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Как agent.py:cite() строит метку ссылки — нужно для точного поиска «(п. 81)» и т. п. в готовом
+// тексте ответа, а не для догадок по формату: ссылка кликабельна только если она совпадает с
+// действительно подтверждённым источником из result.sources.
+function citeLabel(rule) {
+  // Должно byte-в-byte совпадать с agent.py:cite() — сервер всегда пишет ссылки на русском
+  // («п. 81»), независимо от языка интерфейса, в отличие от локализованного t('ruleN', ...).
+  const label = rule.label || `п. ${rule.rule_number}`;
+  return label.replace(' ', ' ');
+}
+
+// Модель отвечает в Markdown: **жирный** превращается в <strong>, маркеры списков — в «•».
+// Ссылки на пункты ПДД внутри текста становятся кнопками, открывающими карточку источника —
+// но только те, что совпадают с уже подтверждённым source из ответа сервера; выдумать источник
+// так нельзя, можно только сослаться на то, что реально пришло. Только текстовые узлы, без innerHTML.
+function appendFormatted(container, text, sources = []) {
   const plain = text.replace(/^\s*[*-]\s+/gm, '• ').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)\*(?=[\s.,:;)]|$)/g, '$1$2');
-  for (const part of plain.split(/(\*\*[^*\n]+\*\*)/g)) {
+  const citationByLabel = new Map(sources.map(rule => [`(${citeLabel(rule)})`, rule]));
+  const citationPattern = [...citationByLabel.keys()].map(escapeRegExp).join('|');
+  const splitRegex = citationPattern ? new RegExp(`(\\*\\*[^*\\n]+\\*\\*|${citationPattern})`, 'g') : /(\*\*[^*\n]+\*\*)/g;
+  for (const part of plain.split(splitRegex)) {
+    if (!part) continue;
     if (/^\*\*[^*\n]+\*\*$/.test(part)) {
       const strong = document.createElement('strong');
       strong.textContent = part.slice(2, -2);
       container.append(strong);
-    } else if (part) {
+    } else if (citationByLabel.has(part)) {
+      const citeButton = document.createElement('button');
+      citeButton.type = 'button';
+      citeButton.className = 'citation-link';
+      citeButton.textContent = part;
+      citeButton.addEventListener('click', () => openSourceModal(citationByLabel.get(part)));
+      container.append(citeButton);
+    } else {
       container.append(document.createTextNode(part.replaceAll('**', '')));
     }
   }
 }
 
-function addMessage(role, text, image) {
+function addMessage(role, text, image, sources) {
   const message = document.createElement('article');
   message.classList.add('chat-message', role);
   message.setAttribute('aria-label', role === 'user' ? t('you') : t('assistant'));
@@ -55,7 +83,7 @@ function addMessage(role, text, image) {
     message.append(photo);
   }
   const paragraph = document.createElement('p');
-  if (role === 'assistant') appendFormatted(paragraph, text);
+  if (role === 'assistant') appendFormatted(paragraph, text, sources);
   else paragraph.textContent = text;
   message.append(paragraph);
   chatLog.append(message);
@@ -63,7 +91,7 @@ function addMessage(role, text, image) {
 }
 
 function showReply(result) {
-  const message = addMessage('assistant', result.text);
+  const message = addMessage('assistant', result.text, null, result.sources);
   if (result.notice) {
     const notice = document.createElement('p');
     notice.className = 'muted tool-note';
@@ -114,7 +142,85 @@ function showReply(result) {
     });
     message.append(open);
   }
+  if (result.mode === 'llm' && result.sources.length) message.append(renderContextualActions(result));
   chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+// Контекстные действия под ответом модели: каждое — просто заранее заготовленный уточняющий вопрос,
+// отправленный через тот же sendQuestion() с той же историей диалога, а не отдельный ИИ-механизм.
+// Модель и так видит предыдущий ответ и источники в истории сообщений, поэтому может ответить по
+// существу без повторного поиска. Исключение — «Составить вопрос»: это НЕ свободная генерация чатом
+// (риск неподтверждённого контента), а вызов того же проверенного quizgen, что и в Центре тренировок,
+// нацеленный на конкретный процитированный пункт (rule_id).
+function actionChip(label, onClick) {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'chip action-chip';
+  chip.textContent = label;
+  chip.addEventListener('click', onClick);
+  return chip;
+}
+
+function renderContextualActions(result) {
+  const row = document.createElement('div');
+  row.className = 'contextual-actions';
+  row.append(
+    actionChip(t('action.explainSimpler'), () => sendQuestion(t('action.explainSimplerPrompt'))),
+    actionChip(t('action.realLife'), () => sendQuestion(t('action.realLifePrompt'))),
+    actionChip(t('action.relatedRules'), () => sendQuestion(t('action.relatedRulesPrompt'))),
+    actionChip(t('action.compareRules'), () => sendQuestion(t('action.compareRulesPrompt'))),
+    actionChip(t('action.generateQuestion'), event => generatePracticeFromRule(result.sources[0], event.currentTarget)),
+  );
+  return row;
+}
+
+async function generatePracticeFromRule(rule, trigger) {
+  if (!rule?.id || trigger.disabled) return;
+  trigger.disabled = true;
+  const original = trigger.textContent;
+  trigger.textContent = t('setup.starting');
+  try {
+    const [question] = await request('/api/practice/new', { rule_id: rule.id, lang });
+    if (!question) throw new Error(t('action.noQuestion'));
+    trigger.replaceWith(renderInlinePractice(question));
+  } catch (error) {
+    trigger.disabled = false;
+    trigger.textContent = original;
+    chatStatus.textContent = error.name === 'TimeoutError' || error instanceof TypeError ? t('noResponse') : error.message;
+  }
+}
+
+// Мини-карточка вопроса прямо в чате: тот же /api/grade, что и у тренажёра и экзамена, то есть
+// реально сохранённый, проверенный вопрос, а не содержимое, придуманное моделью на лету в чате.
+function renderInlinePractice(question) {
+  const card = document.createElement('div');
+  card.className = 'inline-practice';
+  card.append(Object.assign(document.createElement('p'), { className: 'muted', textContent: question.topic }));
+  card.append(Object.assign(document.createElement('p'), { className: 'inline-practice-question', textContent: question.question }));
+  const feedback = document.createElement('p');
+  const sourcesBox = document.createElement('div');
+  const buttons = question.options.map((option, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'option';
+    button.textContent = option;
+    button.addEventListener('click', async () => {
+      buttons.forEach(other => { other.disabled = true; });
+      try {
+        const result = await request('/api/grade', { id: question.id, choice: index });
+        buttons[result.correctIndex].classList.add('correct');
+        if (!result.correct) buttons[index].classList.add('incorrect');
+        feedback.textContent = `${result.correct ? t('correct') : t('wrong')} ${result.explanation}`;
+        showSources(sourcesBox, result.sources);
+      } catch (error) {
+        feedback.textContent = error.message;
+        buttons.forEach(other => { other.disabled = false; });
+      }
+    });
+    return button;
+  });
+  card.append(...buttons, feedback, sourcesBox);
+  return card;
 }
 
 function renderChatList() {
@@ -260,6 +366,11 @@ export function focusInput() {
 
 export function openPhotoPicker() {
   photoInput.click();
+}
+
+export function setQuestionText(text) {
+  input.value = text;
+  updateSend();
 }
 
 function updateSend() {

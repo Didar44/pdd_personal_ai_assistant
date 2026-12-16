@@ -208,15 +208,21 @@ class QuizGenerator:
             })
         return result
 
-    def generate(self, model, exclude=(), lang='ru', count=ROUND_SIZE, seed=None, topic=None):
+    def generate(self, model, exclude=(), lang='ru', count=ROUND_SIZE, seed=None, topic=None, rule_id=None):
         if not model.chat_model:
             raise ModelUnavailable(model.setup_notice or 'Для новых вопросов нужна языковая модель: '
                                                          'укажите ключ API в файле .env.')
         rng = random.Random(seed)
         exclude = {rule_id for rule_id in exclude if isinstance(rule_id, str)}
-        picked = self.pick_rules(exclude, count, rng, topic)
-        if topic and not picked:
-            raise ValueError(f'По теме «{topic}» не нашлось пунктов для вопросов.')
+        if rule_id is not None:
+            # Вопрос по конкретному пункту (например, по ссылке из ответа чата) — без подбора по теме.
+            if rule_id not in self.passages:
+                raise ValueError('По этому пункту нельзя составить вопрос.')
+            picked = [rule_id]
+        else:
+            picked = self.pick_rules(exclude, count, rng, topic)
+            if topic and not picked:
+                raise ValueError(f'По теме «{topic}» не нашлось пунктов для вопросов.')
         sources = []
         for rule_id in picked:
             rule = self.corpus.by_id[rule_id]
@@ -233,7 +239,10 @@ class QuizGenerator:
         except ValueError as error:
             log.warning('Не удалось разобрать вопросы модели: %s', error)
             raise ModelUnavailable('Модель вернула вопросы в неожиданном формате. Попробуйте ещё раз.') from error
-        if len(questions) < max(3, count // 2):
+        # Порог — от того, сколько пунктов реально попало в запрос (picked), а не от изначально
+        # запрошенного count: при фильтре по теме или по одному пункту пул может быть меньше count,
+        # и тогда сравнение с count делало бы даже 100%-ный успех «слишком малым».
+        if len(questions) < max(min(3, len(picked)), len(picked) // 2):
             raise ModelUnavailable('Модель составила слишком мало корректных вопросов. Попробуйте ещё раз.')
         with self.lock:
             for item in questions:

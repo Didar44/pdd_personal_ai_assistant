@@ -64,6 +64,47 @@ class QuizGeneratorTopicTest(unittest.TestCase):
         with self.assertRaises(ModelUnavailable):
             generator.generate(model, topic='Обгон')
 
+    def test_generate_with_rule_id_asks_about_that_rule_only(self):
+        generator = self.generator()
+        model = Mock(chat_model='simulation')
+        model.agent_message.return_value = {'content': json.dumps({'questions': [
+            {'source': 1, 'question': 'Вопрос про конкретный пункт целиком?',
+             'options': ['Верно', 'Неверно', 'Тоже неверно'], 'correct_index': 0, 'explanation': 'Так написано в пункте.'},
+        ]})}
+        # count остаётся большим (по умолчанию ROUND_SIZE=10), но реально запрашивается только 1 пункт:
+        # до исправления порога «слишком мало вопросов» сравнивался с count, а не с picked, и 1 < 10
+        # ошибочно считалось провалом даже при stoprocentnom успехе.
+        questions = generator.generate(model, rule_id='pdd-ru-81', seed=1)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(questions[0]['rule_ids'], ['pdd-ru-81'])
+
+    def test_generate_with_unknown_rule_id_raises_before_calling_model(self):
+        generator = self.generator()
+        model = Mock(chat_model='simulation')
+        with self.assertRaises(ValueError):
+            generator.generate(model, rule_id='pdd-ru-does-not-exist', seed=1)
+        model.agent_message.assert_not_called()
+
+    def test_small_topic_pool_with_full_success_does_not_raise(self):
+        # Регрессия: раунд с маленьким пулом (меньше count) и 100%-ным успехом не должен считаться
+        # «слишком малым» только потому, что count был запрошен больше, чем доступно пунктов.
+        generator = self.generator()
+        model = Mock(chat_model='simulation')
+
+        def fake_message(messages, tools, max_tokens=None):
+            user_text = messages[-1]['content']
+            count = user_text.count('[')
+            questions = [{'source': index + 1, 'question': f'Вопрос номер {index + 1}?',
+                         'options': ['Верно', 'Неверно', 'Тоже неверно'], 'correct_index': 0,
+                         'explanation': 'Пояснение.'} for index in range(count)]
+            return {'content': json.dumps({'questions': questions})}
+
+        model.agent_message.side_effect = fake_message
+        # Запрашиваем заведомо больше вопросов, чем в этой теме реально есть пунктов.
+        questions = generator.generate(model, lang='ru', count=20, seed=1, topic='Буксировка и перевозки')
+        self.assertTrue(questions)
+        self.assertLess(len(questions), 20)
+
 
 if __name__ == '__main__':
     unittest.main()
