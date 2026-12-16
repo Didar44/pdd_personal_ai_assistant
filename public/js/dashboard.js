@@ -3,12 +3,14 @@
 // показываем пустое состояние, а не нулевые проценты, которые выглядели бы как реальный результат.
 import { t } from '../i18n.js';
 import { fetchTopics } from './api.js';
-import { history, journal, stats, errorRate, getActivity, currentStreak, recentAccuracy, repeatedMistakes, weakestTopic } from './state.js';
+import { history, journal, stats, errorRate, getActivity, currentStreak, recentAccuracy, repeatedMistakes,
+        weakestTopic, todayCount } from './state.js';
 import { readJSON } from './storage.js';
 import { roundStatus, nextRecommendedQuestion, showQuiz, startNewRound } from './trainer.js';
 import { reviewMistakesPrompt, focusInput, openPhotoPicker } from './chat.js';
+import { renderDailyGoal, renderStudyPlan, renderWeeklyReport } from './coach.js';
 
-const EXAM_HISTORY_KEY = 'pdd-exam-history-v1'; // пока всегда пусто — Экзамен появится в фазе 4.
+const EXAM_HISTORY_KEY = 'pdd-exam-history-v1';
 const MASTERY_MIN_ATTEMPTS = 3;
 const MASTERY_THRESHOLD = 0.8;
 
@@ -76,14 +78,14 @@ function renderWelcome(totals) {
   const today = new Date();
   section.append(el('p', 'dash-greeting', t('dashboard.greeting')));
   section.append(el('p', 'muted dash-date', today.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })));
-  const todayCount = getActivity().filter(entry => entry.date === new Date().toISOString().slice(0, 10)).length;
+  const todayAnswered = todayCount();
   const streak = currentStreak();
   const summary = totals.total
     ? t('dashboard.summary', totals.total, Math.round(100 * totals.right / totals.total))
     : t('dashboard.summaryEmpty');
   section.append(el('p', 'muted dash-summary', summary));
   const badges = el('div', 'dash-badges');
-  badges.append(el('span', 'badge', t('dashboard.today', todayCount)));
+  badges.append(el('span', 'badge', t('dashboard.today', todayAnswered)));
   if (streak > 0) badges.append(el('span', 'badge badge-streak', t('dashboard.streak', streak)));
   section.append(badges);
   return section;
@@ -206,6 +208,9 @@ export async function renderDashboard() {
     renderWelcome(totals),
     renderStats(totals, topics.length),
     renderContinue(),
+    renderDailyGoal(),
+    await renderStudyPlan(setView),
+    renderWeeklyReport(),
     await renderRecommendations(),
     renderQuickActions(),
   );

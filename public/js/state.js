@@ -11,8 +11,10 @@ export const KEYS = {
   usedRules: 'pdd-used-rules-v1',
   theme: 'pdd-theme',
   activity: 'pdd-activity-log-v1',
+  goals: 'pdd-goals-v1',
+  plan: 'pdd-study-plan-v1',
 };
-const ACTIVITY_LIMIT = 300;
+const ACTIVITY_LIMIT = 500;
 
 export const history = readJSON(KEYS.progress, {});
 
@@ -51,10 +53,11 @@ function todayKey(date = new Date()) {
   return date.toISOString().slice(0, 10);
 }
 
-export function logActivity({ topic, questionId, correct }) {
+export function logActivity({ topic, questionId, correct, ruleIds }) {
   const log = readJSON(KEYS.activity, []);
   const entries = Array.isArray(log) ? log : [];
-  entries.push({ date: todayKey(), topic, questionId, correct: Boolean(correct), timestamp: Date.now() });
+  entries.push({ date: todayKey(), topic, questionId, correct: Boolean(correct),
+                ruleIds: Array.isArray(ruleIds) ? ruleIds : [], timestamp: Date.now() });
   writeJSON(KEYS.activity, entries.slice(-ACTIVITY_LIMIT));
 }
 
@@ -88,4 +91,60 @@ export function repeatedMistakes() {
     if (!entry.correct) failuresById.set(entry.questionId, (failuresById.get(entry.questionId) ?? 0) + 1);
   }
   return [...failuresById.entries()].filter(([, count]) => count > 1).length;
+}
+
+// --- Еженедельные сравнения (AI Learning Coach) ----------------------------------------------
+// Скользящее окно «последние 7 дней» / «7 дней до этого», а не календарная неделя: отчёт одинаково
+// понятен независимо от того, в какой день недели ученик его открыл.
+export function entriesInWindow(startDaysAgo, endDaysAgo) {
+  const now = Date.now();
+  const from = now - startDaysAgo * 86_400_000;
+  const to = now - endDaysAgo * 86_400_000;
+  return getActivity().filter(entry => entry.timestamp >= from && entry.timestamp < to);
+}
+
+export function accuracyOf(entries) {
+  if (!entries.length) return null;
+  return entries.filter(entry => entry.correct).length / entries.length;
+}
+
+export function topicBreakdownOf(entries) {
+  const breakdown = {};
+  for (const entry of entries) {
+    const bucket = breakdown[entry.topic] ?? { right: 0, total: 0 };
+    bucket.total += 1;
+    if (entry.correct) bucket.right += 1;
+    breakdown[entry.topic] = bucket;
+  }
+  return breakdown;
+}
+
+export function missedRuleFrequency(entries, limit = 3) {
+  const counts = new Map();
+  for (const entry of entries) {
+    if (entry.correct) continue;
+    for (const ruleId of entry.ruleIds ?? []) counts.set(ruleId, (counts.get(ruleId) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
+}
+
+// --- Цели и план занятий (AI Learning Coach) --------------------------------------------------
+const DEFAULT_GOALS = { dailyQuestionTarget: 10, preferredDays: [1, 2, 3, 4, 5] }; // пн–пт, 0=вс
+export const goals = { ...DEFAULT_GOALS, ...readJSON(KEYS.goals, {}) };
+
+export function saveGoals() {
+  writeJSON(KEYS.goals, goals);
+}
+
+export function todayCount() {
+  const key = todayKey();
+  return getActivity().filter(entry => entry.date === key).length;
+}
+
+export function loadPlan() {
+  return readJSON(KEYS.plan, null);
+}
+
+export function savePlan(plan) {
+  writeJSON(KEYS.plan, plan);
 }

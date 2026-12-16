@@ -373,7 +373,7 @@ async function submitChoice(choice, buttons) {
     }
     round.results[current.id] = { choice, correct: result.correct, correctIndex: result.correctIndex,
                                   explanation: result.explanation, sources: result.sources };
-    logActivity({ topic: current.topic, questionId: current.id, correct: result.correct });
+    logActivity({ topic: current.topic, questionId: current.id, correct: result.correct, ruleIds: current.rule_ids });
     saveProgress();
     saveRound();
     showProgress();
