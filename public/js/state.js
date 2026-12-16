@@ -148,3 +148,47 @@ export function loadPlan() {
 export function savePlan(plan) {
   writeJSON(KEYS.plan, plan);
 }
+
+// --- Ошибки и мастерство по вопросу (Mistakes & Learning) --------------------------------------
+// «Освоено» — это не один верный ответ подряд: нужно минимум 2 последних подряд верных ответа,
+// сделанных в РАЗНЫЕ дни (небольшой honest-эквивалент интервальных повторений без полноценного SRS).
+export function attemptsFor(questionId) {
+  return getActivity().filter(entry => entry.questionId === questionId).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export function masteryOf(questionId) {
+  const attempts = attemptsFor(questionId);
+  if (!attempts.length) return 'new';
+  if (!attempts[attempts.length - 1].correct) return 'struggling';
+  const dates = new Set();
+  let consecutiveCorrect = 0;
+  for (let index = attempts.length - 1; index >= 0; index -= 1) {
+    if (!attempts[index].correct) break;
+    consecutiveCorrect += 1;
+    dates.add(attempts[index].date);
+  }
+  return consecutiveCorrect >= 2 && dates.size >= 2 ? 'mastered' : 'reinforcing';
+}
+
+// Сводка по каждому вопросу, где хоть раз была ошибка — используется журналом ошибок (Mistakes
+// Center). journal.mistakes/review_mistakes (agent.py) не трогаем: это отдельный, более узкий
+// механизм (только 30 готовых задач), которым уже пользуется чат, и его поведение не меняется.
+export function mistakeSummaries() {
+  const byQuestion = new Map();
+  for (const entry of getActivity()) {
+    const existing = byQuestion.get(entry.questionId) ?? {
+      questionId: entry.questionId, topic: entry.topic, ruleIds: entry.ruleIds ?? [],
+      failCount: 0, totalAttempts: 0, lastAttempt: 0,
+    };
+    existing.totalAttempts += 1;
+    if (!entry.correct) existing.failCount += 1;
+    if (entry.ruleIds?.length) existing.ruleIds = entry.ruleIds;
+    existing.lastAttempt = Math.max(existing.lastAttempt, entry.timestamp);
+    byQuestion.set(entry.questionId, existing);
+  }
+  return [...byQuestion.values()]
+    .filter(item => item.failCount > 0)
+    .map(item => ({ ...item, mastery: masteryOf(item.questionId) }))
+    .filter(item => item.mastery !== 'mastered')
+    .sort((a, b) => b.lastAttempt - a.lastAttempt);
+}

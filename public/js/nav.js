@@ -7,6 +7,7 @@ import { reviewMistakesPrompt, rerenderOnLanguageChange, refreshTitle } from './
 import { baseQuestions, rerenderTrainer } from './trainer.js';
 import { renderDashboard } from './dashboard.js';
 import { renderCurrent as renderExam } from './exam.js';
+import { renderMistakes } from './mistakes.js';
 
 const HASH_BY_SECTION = { assistant: '', practice: '#practice', dashboard: '#dashboard',
                           exam: '#exam', mistakes: '#mistakes', analytics: '#analytics' };
@@ -43,6 +44,7 @@ export function setView(next) {
   else if (next === 'assistant') refreshTitle();
   if (next === 'dashboard') renderDashboard();
   if (next === 'exam') renderExam();
+  if (next === 'mistakes') renderMistakes();
   closeDrawer();
   for (const listener of listeners) listener(next);
 }
@@ -105,6 +107,7 @@ function initLanguageSwitch() {
       if (TITLE_KEY_BY_SECTION[view]) document.querySelector('#chat-title').textContent = t(TITLE_KEY_BY_SECTION[view]);
       if (view === 'dashboard') renderDashboard();
       if (view === 'exam') renderExam();
+      if (view === 'mistakes') renderMistakes();
     });
   }
 }
