@@ -3,6 +3,7 @@ import binascii
 import json
 import logging
 import os
+import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
@@ -19,6 +20,9 @@ ASSETS = {
     '/i18n.js': ('i18n.js', 'text/javascript'),
     '/style.css': ('style.css', 'text/css'),
 }
+# Модули фронтенда (public/js/*.js): белый список по regexp, а не по имени файла, чтобы не редактировать
+# ASSETS при каждом новом модуле. Без вложенных папок и без «..» — путь не может выйти за пределы public/js.
+JS_MODULE = re.compile(r'^/js/[A-Za-z0-9_-]+\.js$')
 
 
 # Браузер сжимает фото до 1600 px, так что обычно это 200–600 КБ; 4 МБ — предел Groq для фото в base64.
@@ -103,6 +107,11 @@ def build_server(host='127.0.0.1', port=None):
             if path in ASSETS:
                 filename, content_type = ASSETS[path]
                 self.send_content(200, content_type, (ROOT / 'public' / filename).read_bytes())
+            elif JS_MODULE.fullmatch(path):
+                try:
+                    self.send_content(200, 'text/javascript', (ROOT / 'public' / path.lstrip('/')).read_bytes())
+                except OSError:
+                    self.send_json(404, {'error': 'Страница не найдена.'})
             elif path == '/api/practice':
                 self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options')}
                                      for item in practice])
