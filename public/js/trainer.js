@@ -1,6 +1,6 @@
 import { t, lang } from '../i18n.js';
 import { request } from './api.js';
-import { history, journal, saveProgress, stats, errorRate } from './state.js';
+import { history, journal, saveProgress, stats, errorRate, logActivity } from './state.js';
 import { readJSON, writeJSON } from './storage.js';
 
 const ROUND_KEY = 'pdd-round-v1';
@@ -40,6 +40,26 @@ function isAnswered(question) {
 function isWrong(question) {
   const result = round.results[question.id];
   return result ? !result.correct : journal.mistakes.includes(question.id);
+}
+
+// Сначала задачи со слабых тем и с прошлыми ошибками, затем остальные ещё не решённые в этом наборе.
+// Используется и внутри тренажёра (showQuiz), и дашбордом («Рекомендуем продолжить» — та же логика,
+// без дублирования).
+function pickNextQuestion() {
+  const mistaken = question => journal.mistakes.includes(question.id);
+  return roundQuestions().filter(question => !isAnswered(question)).sort((a, b) =>
+    mistaken(b) - mistaken(a) || errorRate(b.topic) - errorRate(a.topic) || stats(a.topic).total - stats(b.topic).total
+  )[0];
+}
+
+export function nextRecommendedQuestion() {
+  return pickNextQuestion();
+}
+
+export function roundStatus() {
+  const questions = roundQuestions();
+  return { kind: round.kind, number: round.number, total: questions.length,
+          solved: questions.filter(isAnswered).length };
 }
 
 export function showProgress() {
@@ -99,11 +119,7 @@ function showSources(container, rules) {
 }
 
 export function showQuiz(selected) {
-  // Сначала задачи со слабых тем и с прошлыми ошибками, затем остальные ещё не решённые в этом наборе.
-  const mistaken = question => journal.mistakes.includes(question.id);
-  current = selected ?? roundQuestions().filter(question => !isAnswered(question)).sort((a, b) =>
-    mistaken(b) - mistaken(a) || errorRate(b.topic) - errorRate(a.topic) || stats(a.topic).total - stats(b.topic).total
-  )[0];
+  current = selected ?? pickNextQuestion();
   if (!current) return showFinish();
   screen = 'quiz';
   clearQuizExtras();
@@ -252,7 +268,7 @@ async function showReview(filter = reviewFilter) {
   return title;
 }
 
-async function startNewRound(trigger) {
+export async function startNewRound(trigger) {
   if (grading) return;
   grading = true;
   for (const element of quiz.querySelectorAll('button')) element.disabled = true;
@@ -293,6 +309,7 @@ async function submitChoice(choice, buttons) {
     }
     round.results[current.id] = { choice, correct: result.correct, correctIndex: result.correctIndex,
                                   explanation: result.explanation, sources: result.sources };
+    logActivity({ topic: current.topic, questionId: current.id, correct: result.correct });
     saveProgress();
     saveRound();
     showProgress();

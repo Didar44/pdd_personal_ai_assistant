@@ -115,6 +115,10 @@ def build_server(host='127.0.0.1', port=None):
             elif path == '/api/practice':
                 self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options')}
                                      for item in practice])
+            elif path == '/api/topics':
+                # Полный список тем (готовые задачи + темы, которые может выдать генератор): нужен
+                # дашборду для расчёта «охвата тем» и разделу «Тренировка по темам».
+                self.send_json(200, sorted(agent.topics))
             else:
                 self.send_json(404, {'error': 'Страница не найдена.'})
 

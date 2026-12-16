@@ -275,6 +275,10 @@ export function focusInput() {
   input.focus();
 }
 
+export function openPhotoPicker() {
+  photoInput.click();
+}
+
 function updateSend() {
   sendButton.disabled = busy || !(input.value.trim() || attachment);
 }
