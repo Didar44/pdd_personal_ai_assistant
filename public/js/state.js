@@ -37,6 +37,12 @@ export function errorRate(topic) {
   return total ? (total - right) / total : 0;
 }
 
+// Тема с наименьшей точностью среди тех, что уже практиковались — используется и дашбордом, и
+// тренажёром («рекомендуем дальше»), чтобы не дублировать один и тот же подсчёт в двух местах.
+export function weakestTopic() {
+  return Object.keys(history).filter(topic => stats(topic).total >= 1).sort((a, b) => errorRate(b) - errorRate(a))[0];
+}
+
 // --- Журнал активности ----------------------------------------------------------------------
 // В отличие от journal.mistakes/answered (только готовые 30 задач, см. app.py:StudyAgent.by_id),
 // здесь — каждый отвеченный вопрос, включая сгенерированные тренажёром. Нужен дашборду и аналитике

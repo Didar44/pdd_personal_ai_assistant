@@ -1,6 +1,6 @@
 import { t, lang } from '../i18n.js';
-import { request } from './api.js';
-import { history, journal, saveProgress, stats, errorRate, logActivity } from './state.js';
+import { request, fetchTopics } from './api.js';
+import { history, journal, saveProgress, stats, errorRate, logActivity, weakestTopic } from './state.js';
 import { readJSON, writeJSON } from './storage.js';
 
 const ROUND_KEY = 'pdd-round-v1';
@@ -8,6 +8,8 @@ const USED_RULES_KEY = 'pdd-used-rules-v1';
 
 let progress, quiz, feedback, quizSources, next, topicStats, resetProgressButton, progressBar, roundLabel,
   statAccuracy, statSolved, statMistakes;
+let setupToggle, setupPanel, setupCount, setupTopic, setupDifficulty, setupStart, setupError;
+let selectedCount = 10, selectedDifficulty = 'any';
 
 export let baseQuestions = [];
 let round = loadRound();
@@ -19,10 +21,11 @@ let reviewFilter = 'all';
 function loadRound() {
   const stored = readJSON(ROUND_KEY, {});
   const results = stored.results && typeof stored.results === 'object' ? stored.results : {};
+  const startedAt = typeof stored.startedAt === 'number' ? stored.startedAt : Date.now();
   if (stored.kind === 'generated' && Array.isArray(stored.questions) && stored.questions.length) {
-    return { kind: 'generated', number: stored.number || 1, questions: stored.questions, results };
+    return { kind: 'generated', number: stored.number || 1, questions: stored.questions, results, startedAt };
   }
-  return { kind: 'base', number: stored.number || 0, results };
+  return { kind: 'base', number: stored.number || 0, results, startedAt };
 }
 
 function saveRound() {
@@ -60,6 +63,71 @@ export function roundStatus() {
   const questions = roundQuestions();
   return { kind: round.kind, number: round.number, total: questions.length,
           solved: questions.filter(isAnswered).length };
+}
+
+// Сложность не размечена в источнике — это оценка по двум реальным сигналам: сколько пунктов ПДД
+// связаны с вопросом (несколько — сложнее) и текущая точность ученика по теме вопроса.
+export function tierOf(question) {
+  if ((question.rule_ids?.length ?? 1) > 1) return 'advanced';
+  const { total, right } = stats(question.topic);
+  if (!total) return 'beginner';
+  const accuracy = right / total;
+  if (accuracy < 0.5) return 'advanced';
+  if (accuracy < 0.8) return 'intermediate';
+  return 'beginner';
+}
+
+function shuffled(list) {
+  const copy = [...list];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [copy[index], copy[swap]] = [copy[swap], copy[index]];
+  }
+  return copy;
+}
+
+// Строит набор под выбранные тему/сложность: сперва из готовых задач (curated), затем добирает
+// недостающее у генератора. Используется и Быстрой тренировкой, и Тренировкой по темам — это один
+// и тот же механизм, различается только то, что было выбрано в панели настройки.
+async function buildConfiguredQuestions({ count, topic, difficulty }) {
+  let candidates = baseQuestions.filter(question => !topic || question.topic === topic);
+  if (difficulty && difficulty !== 'any') candidates = candidates.filter(question => tierOf(question) === difficulty);
+  candidates = shuffled(candidates.filter(question => !journal.answered.includes(question.id)))
+    .concat(shuffled(candidates.filter(question => journal.answered.includes(question.id))))
+    .slice(0, count);
+  if (candidates.length < count) {
+    const used = readJSON(USED_RULES_KEY, []);
+    const usedList = Array.isArray(used) ? used : [];
+    const extra = await request('/api/practice/new', {
+      exclude: usedList.slice(-400), lang, count: [5, 10, 20].find(value => value >= count - candidates.length) ?? 20,
+      ...(topic ? { topic } : {}),
+    });
+    writeJSON(USED_RULES_KEY, [...usedList, ...extra.flatMap(question => question.rule_ids)].slice(-400));
+    candidates = candidates.concat(extra).slice(0, Math.max(count, candidates.length));
+  }
+  return candidates;
+}
+
+export async function startConfiguredRound({ count, topic, difficulty }, trigger, onError) {
+  if (grading) return;
+  grading = true;
+  trigger.disabled = true;
+  trigger.textContent = t('setup.starting');
+  if (onError) onError('');
+  try {
+    const questions = await buildConfiguredQuestions({ count, topic, difficulty });
+    round = { kind: 'generated', number: (round.number || 0) + 1, questions, results: {}, startedAt: Date.now() };
+    saveRound();
+    showProgress();
+    showQuiz()?.focus();
+  } catch (error) {
+    const message = error.name === 'TimeoutError' || error instanceof TypeError ? t('noResponse') : error.message;
+    if (onError) onError(message); else feedback.textContent = message;
+  } finally {
+    grading = false;
+    trigger.disabled = false;
+    trigger.textContent = t('setup.start');
+  }
 }
 
 export function showProgress() {
@@ -173,10 +241,23 @@ function showFinish() {
   const text = document.createElement('p');
   text.className = 'muted';
   text.textContent = t('finishText', questions.length - wrong, questions.length);
+  const meta = document.createElement('p');
+  meta.className = 'muted finish-meta';
+  const seconds = Math.max(0, Math.round((Date.now() - (round.startedAt ?? Date.now())) / 1000));
+  const topicsCovered = [...new Set(questions.map(question => question.topic))];
+  meta.textContent = `${t('setup.timeSpent', seconds)} · ${t('setup.topicsCovered', topicsCovered)}`;
   const actions = document.createElement('div');
   actions.className = 'finish-actions';
   actions.append(button(t('reviewAnswers'), 'primary', () => showReview(wrong ? 'wrong' : 'all')), newTrainerButton());
-  card.append(icon, title, text, actions);
+  card.append(icon, title, text, meta);
+  const weakest = weakestTopic();
+  if (weakest) {
+    const recommendation = document.createElement('p');
+    recommendation.className = 'muted';
+    recommendation.textContent = t('setup.recommendedNext', weakest);
+    card.append(recommendation);
+  }
+  card.append(actions);
   quiz.replaceChildren(card);
   return title;
 }
@@ -280,7 +361,7 @@ export async function startNewRound(trigger) {
   try {
     const questions = await request('/api/practice/new', { exclude: usedList.slice(-400), lang });
     writeJSON(USED_RULES_KEY, [...usedList, ...questions.flatMap(question => question.rule_ids)].slice(-400));
-    round = { kind: 'generated', number: (round.number || 0) + 1, questions, results: {} };
+    round = { kind: 'generated', number: (round.number || 0) + 1, questions, results: {}, startedAt: Date.now() };
     saveRound();
     grading = false;
     showProgress();
@@ -333,6 +414,50 @@ export function rerenderTrainer() {
   else if (screen === 'review') showReview();
 }
 
+function selectSingle(group, button) {
+  for (const sibling of group.children) sibling.setAttribute('aria-pressed', String(sibling === button));
+}
+
+async function populateTopicSelect() {
+  setupTopic.replaceChildren(new Option(t('setup.topicAny'), ''));
+  try {
+    const topics = await fetchTopics();
+    for (const topic of topics) {
+      const { total, right } = stats(topic);
+      const label = total ? t('setup.topicAccuracy', topic, Math.round(100 * right / total)) : t('setup.topicNew', topic);
+      setupTopic.append(new Option(label, topic));
+    }
+  } catch { /* тема по умолчанию «Любая» остаётся единственным вариантом */ }
+}
+
+function initSetupPanel() {
+  setupToggle = document.querySelector('#setup-toggle');
+  setupPanel = document.querySelector('#setup-panel');
+  setupCount = document.querySelector('#setup-count');
+  setupTopic = document.querySelector('#setup-topic');
+  setupDifficulty = document.querySelector('#setup-difficulty');
+  setupStart = document.querySelector('#setup-start');
+  setupError = document.querySelector('#setup-error');
+
+  setupToggle.addEventListener('click', () => {
+    const open = setupPanel.hidden;
+    setupPanel.hidden = !open;
+    setupToggle.setAttribute('aria-expanded', String(open));
+    if (open) populateTopicSelect();
+  });
+  for (const button of setupCount.children) {
+    button.addEventListener('click', () => { selectSingle(setupCount, button); selectedCount = Number(button.dataset.count); });
+  }
+  for (const button of setupDifficulty.children) {
+    button.addEventListener('click', () => { selectSingle(setupDifficulty, button); selectedDifficulty = button.dataset.difficulty; });
+  }
+  setupStart.addEventListener('click', () => startConfiguredRound(
+    { count: selectedCount, topic: setupTopic.value, difficulty: selectedDifficulty },
+    setupStart,
+    message => { setupError.textContent = message; },
+  ));
+}
+
 export async function initTrainer() {
   progress = document.querySelector('#progress');
   quiz = document.querySelector('#quiz');
@@ -359,6 +484,7 @@ export async function initTrainer() {
     showProgress();
     showQuiz();
   });
+  initSetupPanel();
 
   try {
     baseQuestions = await request('/api/practice');

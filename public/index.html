@@ -158,6 +158,35 @@
           <button id="back-to-chat" class="back" type="button"><span aria-hidden="true">←</span> <span data-i18n="backToChat">Назад к чату</span></button>
           <span id="round-label" class="round-label"></span>
         </div>
+        <div class="practice-setup">
+          <button id="setup-toggle" type="button" class="setup-toggle" aria-expanded="false" aria-controls="setup-panel" data-i18n="setup.toggle">Настроить тренировку</button>
+          <div id="setup-panel" class="setup-panel" hidden>
+            <div class="setup-row">
+              <span class="setup-label" data-i18n="setup.count">Количество вопросов</span>
+              <div id="setup-count" class="setup-options" role="radiogroup" data-i18n-aria="setup.count">
+                <button type="button" data-count="5">5</button>
+                <button type="button" data-count="10" aria-pressed="true">10</button>
+                <button type="button" data-count="20">20</button>
+              </div>
+            </div>
+            <div class="setup-row">
+              <label class="setup-label" for="setup-topic" data-i18n="setup.topic">Тема</label>
+              <select id="setup-topic"></select>
+            </div>
+            <div class="setup-row">
+              <span class="setup-label" data-i18n="setup.difficulty">Сложность</span>
+              <div id="setup-difficulty" class="setup-options" role="radiogroup" data-i18n-aria="setup.difficulty">
+                <button type="button" data-difficulty="any" aria-pressed="true" data-i18n="setup.any">Любая</button>
+                <button type="button" data-difficulty="beginner" data-i18n="setup.beginner">Начальный</button>
+                <button type="button" data-difficulty="intermediate" data-i18n="setup.intermediate">Средний</button>
+                <button type="button" data-difficulty="advanced" data-i18n="setup.advanced">Продвинутый</button>
+              </div>
+            </div>
+            <p class="setup-hint muted" data-i18n="setup.difficultyHint">Сложность определяется тем, сколько пунктов ПДД связаны с вопросом и вашей точностью по теме — это не официальная разметка сложности.</p>
+            <button id="setup-start" type="button" class="primary" data-i18n="setup.start">Начать тренировку</button>
+            <p id="setup-error" class="muted" role="status"></p>
+          </div>
+        </div>
         <div class="track" aria-hidden="true"><span id="progress-bar"></span></div>
         <p id="progress" class="muted" aria-live="polite"></p>
         <ul id="topic-stats" class="topic-stats" aria-label="Результаты по темам" data-i18n-aria="topicResults"></ul>

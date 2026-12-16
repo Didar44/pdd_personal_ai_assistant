@@ -114,10 +114,26 @@ class QuizGenerator:
             text += ('\n' if text else '') + self.corpus.chunks[index]['text']
         return text[:MAX_PASSAGE]
 
-    def pick_rules(self, exclude, count, rng):
-        """Пункты из разных глав, которых ученик ещё не видел; когда новые кончаются — любые."""
+    def pick_rules(self, exclude, count, rng, topic=None):
+        """Пункты из разных глав, которых ученик ещё не видел; когда новые кончаются — любые.
+
+        С указанной темой (Тренировка по темам) выбор идёт только из пунктов этой темы."""
         fresh = [rule_id for rule_id in self.passages if rule_id not in exclude]
         pool = fresh if len(fresh) >= count else list(self.passages)
+        if topic:
+            pool = [rule_id for rule_id in pool if self.topic(self.corpus.by_id[rule_id]) == topic]
+            if not pool:
+                # Тема не нашлась среди фрагментов (или их не осталось) — не повторяем весь корпус подряд.
+                fresh_topic = [rule_id for rule_id in self.passages
+                              if rule_id not in exclude and self.topic(self.corpus.by_id[rule_id]) == topic]
+                pool = fresh_topic or [rule_id for rule_id in self.passages
+                                       if self.topic(self.corpus.by_id[rule_id]) == topic]
+            chosen = []
+            options = list(pool)
+            rng.shuffle(options)
+            while len(chosen) < count and options:
+                chosen.append(options.pop())
+            return chosen
         by_chapter = {}
         for rule_id in pool:
             rule = self.corpus.by_id[rule_id]
@@ -192,14 +208,17 @@ class QuizGenerator:
             })
         return result
 
-    def generate(self, model, exclude=(), lang='ru', count=ROUND_SIZE, seed=None):
+    def generate(self, model, exclude=(), lang='ru', count=ROUND_SIZE, seed=None, topic=None):
         if not model.chat_model:
             raise ModelUnavailable(model.setup_notice or 'Для новых вопросов нужна языковая модель: '
                                                          'укажите ключ API в файле .env.')
         rng = random.Random(seed)
         exclude = {rule_id for rule_id in exclude if isinstance(rule_id, str)}
+        picked = self.pick_rules(exclude, count, rng, topic)
+        if topic and not picked:
+            raise ValueError(f'По теме «{topic}» не нашлось пунктов для вопросов.')
         sources = []
-        for rule_id in self.pick_rules(exclude, count, rng):
+        for rule_id in picked:
             rule = self.corpus.by_id[rule_id]
             label = (f'Знак {rule["rule_number"]} «{rule.get("name", "")}»' if rule.get('kind') == 'sign'
                      else rule['chapter'] if rule.get('kind') else f'Пункт {rule["rule_number"]} · {rule["chapter"]}')

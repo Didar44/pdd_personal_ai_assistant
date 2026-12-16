@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from model import IMAGE_TYPES, Embedder, ModelClient, ModelUnavailable
 from agent import StudyAgent
 from pdd import Corpus, ROOT, load_jsonl
-from quizgen import QuizGenerator
+from quizgen import ROUND_SIZE, QuizGenerator
 
 ASSETS = {
     '/': ('index.html', 'text/html'),
@@ -113,7 +113,7 @@ def build_server(host='127.0.0.1', port=None):
                 except OSError:
                     self.send_json(404, {'error': 'Страница не найдена.'})
             elif path == '/api/practice':
-                self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options')}
+                self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options', 'rule_ids')}
                                      for item in practice])
             elif path == '/api/topics':
                 # Полный список тем (готовые задачи + темы, которые может выдать генератор): нужен
@@ -173,15 +173,24 @@ def build_server(host='127.0.0.1', port=None):
             return self.send_json(200, result)
 
         def new_practice(self, data):
-            """Новый раунд тренажёра: модель составляет вопросы по пунктам, которых ученик ещё не встречал."""
+            """Новый раунд тренажёра: модель составляет вопросы по пунктам, которых ученик ещё не встречал.
+
+            count и topic — для Центра тренировок (Быстрая тренировка/Тренировка по темам): ограничивают
+            размер набора и тему пунктов; без них раунд как раньше — по всем темам, ROUND_SIZE вопросов."""
             exclude = data.get('exclude', [])
             lang = data.get('lang', 'ru')
-            if not isinstance(exclude, list) or len(exclude) > 500 or lang not in {'ru', 'kk', 'en'}:
+            count = data.get('count', ROUND_SIZE)
+            topic = data.get('topic') or None
+            if (not isinstance(exclude, list) or len(exclude) > 500 or lang not in {'ru', 'kk', 'en'}
+                    or type(count) is not int or count not in {5, 10, 20}
+                    or (topic is not None and (not isinstance(topic, str) or len(topic) > 100))):
                 return self.send_json(400, {'error': 'Некорректный запрос.'})
             try:
-                questions = generator.generate(current_agent().model, exclude, lang)
+                questions = generator.generate(current_agent().model, exclude, lang, count, topic=topic)
             except ModelUnavailable as error:
                 return self.send_json(502, {'error': str(error)})
+            except ValueError as error:
+                return self.send_json(400, {'error': str(error)})
             return self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options', 'rule_ids')}
                                         for item in questions])
 

@@ -2,8 +2,8 @@
 // в state.js) плюс список тем с сервера (/api/topics). Ничего не придумываем: при отсутствии данных
 // показываем пустое состояние, а не нулевые проценты, которые выглядели бы как реальный результат.
 import { t } from '../i18n.js';
-import { request } from './api.js';
-import { history, journal, stats, errorRate, getActivity, currentStreak, recentAccuracy, repeatedMistakes } from './state.js';
+import { fetchTopics } from './api.js';
+import { history, journal, stats, errorRate, getActivity, currentStreak, recentAccuracy, repeatedMistakes, weakestTopic } from './state.js';
 import { readJSON } from './storage.js';
 import { roundStatus, nextRecommendedQuestion, showQuiz, startNewRound } from './trainer.js';
 import { reviewMistakesPrompt, focusInput, openPhotoPicker } from './chat.js';
@@ -13,13 +13,10 @@ const MASTERY_MIN_ATTEMPTS = 3;
 const MASTERY_THRESHOLD = 0.8;
 
 let root, setView;
-let allTopics = null; // кешируем: список тем не меняется между рендерами одной сессии.
 
 async function loadTopics() {
-  if (allTopics) return allTopics;
-  try { allTopics = await request('/api/topics'); }
-  catch { allTopics = Object.keys(history); } // сервер недоступен — хотя бы темы, которые уже встречались.
-  return allTopics;
+  try { return await fetchTopics(); }
+  catch { return Object.keys(history); } // сервер недоступен — хотя бы темы, которые уже встречались.
 }
 
 function overallTotals() {
@@ -157,9 +154,7 @@ async function renderRecommendations() {
     cards.push(buildRecommendation(t('dashboard.reasonRepeated', repeated), t('dashboard.reviewAction'),
       reviewMistakesPrompt));
   }
-  const weakest = Object.keys(history)
-    .filter(topic => stats(topic).total >= 1)
-    .sort((a, b) => errorRate(b) - errorRate(a))[0];
+  const weakest = weakestTopic();
   if (weakest && errorRate(weakest) > 0) {
     cards.push(buildRecommendation(
       t('dashboard.reasonWeak', weakest, Math.round(100 * (1 - errorRate(weakest)))),

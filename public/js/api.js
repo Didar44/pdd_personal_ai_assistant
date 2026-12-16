@@ -8,3 +8,11 @@ export async function request(url, data) {
   if (!response.ok) throw new Error(value.error || t('requestFailed'));
   return value;
 }
+
+// Список тем не меняется в течение сессии — кешируем, чтобы дашборд и Центр тренировок не запрашивали
+// его повторно при каждом открытии раздела.
+let topicsPromise = null;
+export function fetchTopics() {
+  topicsPromise ??= request('/api/topics').catch(error => { topicsPromise = null; throw error; });
+  return topicsPromise;
+}
