@@ -5,12 +5,14 @@ import { initTheme } from './js/theme.js';
 import { initChat, focusInput } from './js/chat.js';
 import { initTrainer } from './js/trainer.js';
 import { initDashboard } from './js/dashboard.js';
+import { initExam } from './js/exam.js';
 import { initNav, setView, onSectionChange } from './js/nav.js';
 
 translatePage();
 initTheme(document.querySelector('#theme-toggle'));
 initChat(setView);
 initDashboard(setView);
+initExam(setView);
 
 // Список чатов имеет смысл только в разделе «Помощник» — скрываем его в остальных разделах.
 const chatSidebar = document.querySelector('#chat-sidebar');

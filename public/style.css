@@ -172,6 +172,31 @@ p:empty { display: none; }
 }
 .quick-action:hover { background: var(--chip-hover); }
 
+/* Экзамен-симулятор */
+.exam[hidden] { display: none; }
+.exam { flex: 1; min-height: 0; overflow-y: auto; padding: 28px clamp(20px, 4vw, 44px) 34px; }
+.exam > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+.exam-setup h2, .exam-results h2 { margin: 0 0 8px; color: var(--ink); }
+.exam-disclaimer { margin-bottom: 18px; }
+.exam-minutes-input { width: 70px; padding: 6px 8px; border: 1px solid var(--chip-line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.exam-history { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
+.exam-history h3 { margin: 0 0 10px; font-size: 1rem; color: var(--ink); }
+.exam-history-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.exam-history-item .link-button { margin: 0; }
+.exam-history-item.pass .link-button { color: var(--good-line); }
+.exam-history-item.fail .link-button { color: var(--bad-line); }
+.exam-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.exam-timer { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
+.exam-timer-low { color: var(--bad-line); }
+.exam-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+.exam-nav-item { width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--muted); font-weight: 650; font-size: .85rem; }
+.exam-nav-item.answered { background: var(--chip); color: var(--ink); border-color: var(--chip-line); }
+.exam-nav-item.current { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.exam-question h3 { font-size: 1.15rem; line-height: 1.5; margin: 6px 0 14px; color: var(--ink); }
+.exam-question .option.selected { border-color: var(--accent); background: var(--chip); }
+.exam-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.exam-results .badge { display: inline-block; margin-bottom: 10px; }
+
 /* Боковая панель с чатами */
 .sidebar {
   position: sticky; top: 98px; display: flex; flex-direction: column;

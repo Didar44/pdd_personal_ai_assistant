@@ -2,6 +2,7 @@ import { t, lang } from '../i18n.js';
 import { request, fetchTopics } from './api.js';
 import { history, journal, saveProgress, stats, errorRate, logActivity, weakestTopic } from './state.js';
 import { readJSON, writeJSON } from './storage.js';
+import { renderSources } from './sources.js';
 
 const ROUND_KEY = 'pdd-round-v1';
 const USED_RULES_KEY = 'pdd-used-rules-v1';
@@ -89,7 +90,7 @@ function shuffled(list) {
 // Строит набор под выбранные тему/сложность: сперва из готовых задач (curated), затем добирает
 // недостающее у генератора. Используется и Быстрой тренировкой, и Тренировкой по темам — это один
 // и тот же механизм, различается только то, что было выбрано в панели настройки.
-async function buildConfiguredQuestions({ count, topic, difficulty }) {
+export async function buildConfiguredQuestions({ count, topic, difficulty }) {
   let candidates = baseQuestions.filter(question => !topic || question.topic === topic);
   if (difficulty && difficulty !== 'any') candidates = candidates.filter(question => tierOf(question) === difficulty);
   candidates = shuffled(candidates.filter(question => !journal.answered.includes(question.id)))
@@ -166,25 +167,7 @@ function clearQuizExtras() {
   next.hidden = true;
 }
 
-function showSources(container, rules) {
-  container.replaceChildren();
-  for (const rule of rules) {
-    const item = document.createElement('details');
-    const title = document.createElement('summary');
-    const label = rule.label ? rule.label[0].toUpperCase() + rule.label.slice(1) : t('ruleN', rule.rule_number);
-    const name = rule.name && rule.name !== 'Общие положения' ? ` «${rule.name}»` : '';
-    title.textContent = rule.title || `${label}${name} · ${rule.chapter}`;
-    const text = document.createElement('p');
-    text.textContent = rule.passage || rule.text;
-    const link = document.createElement('a');
-    link.href = rule.source_url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = rule.title ? t('openEgov') : t('openAdilet');
-    item.append(title, text, link);
-    container.append(item);
-  }
-}
+const showSources = renderSources;
 
 export function showQuiz(selected) {
   current = selected ?? pickNextQuestion();

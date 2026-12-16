@@ -6,6 +6,7 @@ import { applyTheme } from './theme.js';
 import { reviewMistakesPrompt, rerenderOnLanguageChange, refreshTitle } from './chat.js';
 import { baseQuestions, rerenderTrainer } from './trainer.js';
 import { renderDashboard } from './dashboard.js';
+import { renderCurrent as renderExam } from './exam.js';
 
 const HASH_BY_SECTION = { assistant: '', practice: '#practice', dashboard: '#dashboard',
                           exam: '#exam', mistakes: '#mistakes', analytics: '#analytics' };
@@ -41,6 +42,7 @@ export function setView(next) {
   if (TITLE_KEY_BY_SECTION[next]) document.querySelector('#chat-title').textContent = t(TITLE_KEY_BY_SECTION[next]);
   else if (next === 'assistant') refreshTitle();
   if (next === 'dashboard') renderDashboard();
+  if (next === 'exam') renderExam();
   closeDrawer();
   for (const listener of listeners) listener(next);
 }
@@ -102,6 +104,7 @@ function initLanguageSwitch() {
       if (baseQuestions.length) rerenderTrainer();
       if (TITLE_KEY_BY_SECTION[view]) document.querySelector('#chat-title').textContent = t(TITLE_KEY_BY_SECTION[view]);
       if (view === 'dashboard') renderDashboard();
+      if (view === 'exam') renderExam();
     });
   }
 }
