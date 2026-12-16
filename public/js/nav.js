@@ -8,6 +8,7 @@ import { baseQuestions, rerenderTrainer } from './trainer.js';
 import { renderDashboard } from './dashboard.js';
 import { renderCurrent as renderExam } from './exam.js';
 import { renderMistakes } from './mistakes.js';
+import { renderAnalytics } from './analytics.js';
 
 const HASH_BY_SECTION = { assistant: '', practice: '#practice', dashboard: '#dashboard',
                           exam: '#exam', mistakes: '#mistakes', analytics: '#analytics' };
@@ -45,6 +46,7 @@ export function setView(next) {
   if (next === 'dashboard') renderDashboard();
   if (next === 'exam') renderExam();
   if (next === 'mistakes') renderMistakes();
+  if (next === 'analytics') renderAnalytics();
   closeDrawer();
   for (const listener of listeners) listener(next);
 }
@@ -108,6 +110,7 @@ function initLanguageSwitch() {
       if (view === 'dashboard') renderDashboard();
       if (view === 'exam') renderExam();
       if (view === 'mistakes') renderMistakes();
+      if (view === 'analytics') renderAnalytics();
     });
   }
 }

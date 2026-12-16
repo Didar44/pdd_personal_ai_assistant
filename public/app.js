@@ -7,6 +7,7 @@ import { initTrainer } from './js/trainer.js';
 import { initDashboard } from './js/dashboard.js';
 import { initExam } from './js/exam.js';
 import { initMistakes } from './js/mistakes.js';
+import { initAnalytics } from './js/analytics.js';
 import { initVision, connectChat } from './js/vision.js';
 import { initNav, setView, onSectionChange } from './js/nav.js';
 
@@ -25,6 +26,7 @@ function askAssistant(prompt) {
 }
 initExam(setView, askAssistant);
 initMistakes(setView);
+initAnalytics();
 
 // Список чатов имеет смысл только в разделе «Помощник» — скрываем его в остальных разделах.
 const chatSidebar = document.querySelector('#chat-sidebar');

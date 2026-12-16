@@ -34,6 +34,12 @@ export function stats(topic) {
   return history[topic] ?? { right: 0, total: 0 };
 }
 
+export function overallTotals() {
+  return Object.values(history).reduce((sum, entry) => ({
+    right: sum.right + entry.right, total: sum.total + entry.total,
+  }), { right: 0, total: 0 });
+}
+
 export function errorRate(topic) {
   const { right, total } = stats(topic);
   return total ? (total - right) / total : 0;

@@ -4,7 +4,7 @@
 import { t } from '../i18n.js';
 import { fetchTopics } from './api.js';
 import { history, journal, stats, errorRate, getActivity, currentStreak, recentAccuracy, repeatedMistakes,
-        weakestTopic, todayCount } from './state.js';
+        weakestTopic, todayCount, overallTotals } from './state.js';
 import { readJSON } from './storage.js';
 import { roundStatus, nextRecommendedQuestion, showQuiz, startNewRound } from './trainer.js';
 import { reviewMistakesPrompt, focusInput, openPhotoPicker } from './chat.js';
@@ -19,12 +19,6 @@ let root, setView;
 async function loadTopics() {
   try { return await fetchTopics(); }
   catch { return Object.keys(history); } // сервер недоступен — хотя бы темы, которые уже встречались.
-}
-
-function overallTotals() {
-  return Object.values(history).reduce((sum, entry) => ({
-    right: sum.right + entry.right, total: sum.total + entry.total,
-  }), { right: 0, total: 0 });
 }
 
 function masteredTopics() {

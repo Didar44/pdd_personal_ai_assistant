@@ -226,6 +226,20 @@ p:empty { display: none; }
 .vision-flashcard-description { font-size: 1.05rem; padding: 18px; border: 1px solid var(--chip-line); border-radius: 14px; background: var(--surface-2); color: var(--ink); }
 .vision-flashcard-answer { font-weight: 700; color: var(--good-line); margin: 10px 0; }
 
+/* Центр аналитики */
+.analytics[hidden] { display: none; }
+.analytics { flex: 1; min-height: 0; overflow-y: auto; padding: 28px clamp(20px, 4vw, 44px) 34px; display: flex; flex-direction: column; gap: 28px; }
+.analytics > * { max-width: 960px; width: 100%; margin: 0 auto; }
+.analytics-mistake-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.analytics-mistake-grid .mistake-card h3 { margin: 0 0 8px; font-size: .95rem; color: var(--ink); }
+.analytics-rank-list { list-style: decimal; margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: .88rem; color: var(--text); }
+
+/* Графики (чистый SVG, см. public/js/charts.js) */
+.chart-label { fill: var(--muted); font-size: 11px; font-family: inherit; }
+.chart-value { fill: var(--ink); font-size: 11px; font-weight: 650; font-family: inherit; }
+.chart-track { fill: var(--surface-2); }
+.chart-axis { stroke: var(--line); stroke-width: 1; }
+
 /* Экзамен-симулятор */
 .exam[hidden] { display: none; }
 .exam { flex: 1; min-height: 0; overflow-y: auto; padding: 28px clamp(20px, 4vw, 44px) 34px; }
