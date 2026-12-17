@@ -3,6 +3,7 @@ import binascii
 import json
 import logging
 import os
+import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 from model import IMAGE_TYPES, Embedder, ModelClient, ModelUnavailable
 from agent import StudyAgent
 from pdd import Corpus, ROOT, load_jsonl
-from quizgen import QuizGenerator
+from quizgen import ROUND_SIZE, QuizGenerator
 
 ASSETS = {
     '/': ('index.html', 'text/html'),
@@ -19,6 +20,9 @@ ASSETS = {
     '/i18n.js': ('i18n.js', 'text/javascript'),
     '/style.css': ('style.css', 'text/css'),
 }
+# Модули фронтенда (public/js/*.js): белый список по regexp, а не по имени файла, чтобы не редактировать
+# ASSETS при каждом новом модуле. Без вложенных папок и без «..» — путь не может выйти за пределы public/js.
+JS_MODULE = re.compile(r'^/js/[A-Za-z0-9_-]+\.js$')
 
 
 # Браузер сжимает фото до 1600 px, так что обычно это 200–600 КБ; 4 МБ — предел Groq для фото в base64.
@@ -103,9 +107,25 @@ def build_server(host='127.0.0.1', port=None):
             if path in ASSETS:
                 filename, content_type = ASSETS[path]
                 self.send_content(200, content_type, (ROOT / 'public' / filename).read_bytes())
+            elif JS_MODULE.fullmatch(path):
+                try:
+                    self.send_content(200, 'text/javascript', (ROOT / 'public' / path.lstrip('/')).read_bytes())
+                except OSError:
+                    self.send_json(404, {'error': 'Страница не найдена.'})
             elif path == '/api/practice':
-                self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options')}
+                self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options', 'rule_ids')}
                                      for item in practice])
+            elif path == '/api/topics':
+                # Полный список тем (готовые задачи + темы, которые может выдать генератор): нужен
+                # дашборду для расчёта «охвата тем» и разделу «Тренировка по темам».
+                self.send_json(200, sorted(agent.topics))
+            elif path == '/api/signs/flashcards':
+                # Знаки, для которых есть описание внешнего вида (31 шт.) — для текстовых флеш-карточек
+                # в Центре визуального распознавания. Картинок знаков в проекте нет (см. collect.py),
+                # поэтому карточки построены на описании, а не на фото.
+                self.send_json(200, [{'id': rule['id'], 'numbers': rule['numbers'], 'name': rule['name'],
+                                      'appearance': rule['appearance']}
+                                     for rule in corpus.rules if rule.get('kind') == 'sign' and 'appearance' in rule])
             else:
                 self.send_json(404, {'error': 'Страница не найдена.'})
 
@@ -160,15 +180,28 @@ def build_server(host='127.0.0.1', port=None):
             return self.send_json(200, result)
 
         def new_practice(self, data):
-            """Новый раунд тренажёра: модель составляет вопросы по пунктам, которых ученик ещё не встречал."""
+            """Новый раунд тренажёра: модель составляет вопросы по пунктам, которых ученик ещё не встречал.
+
+            count и topic — для Центра тренировок (Быстрая тренировка/Тренировка по темам): ограничивают
+            размер набора и тему пунктов. rule_id — для «Создать вопрос по этому пункту» в чате (Фаза 7):
+            один вопрос по конкретному процитированному пункту вместо подбора по теме. Без всего этого
+            раунд как раньше — по всем темам, ROUND_SIZE вопросов."""
             exclude = data.get('exclude', [])
             lang = data.get('lang', 'ru')
-            if not isinstance(exclude, list) or len(exclude) > 500 or lang not in {'ru', 'kk', 'en'}:
+            count = data.get('count', ROUND_SIZE)
+            topic = data.get('topic') or None
+            rule_id = data.get('rule_id') or None
+            if (not isinstance(exclude, list) or len(exclude) > 500 or lang not in {'ru', 'kk', 'en'}
+                    or type(count) is not int or count not in {5, 10, 20}
+                    or (topic is not None and (not isinstance(topic, str) or len(topic) > 100))
+                    or (rule_id is not None and (not isinstance(rule_id, str) or len(rule_id) > 60))):
                 return self.send_json(400, {'error': 'Некорректный запрос.'})
             try:
-                questions = generator.generate(current_agent().model, exclude, lang)
+                questions = generator.generate(current_agent().model, exclude, lang, count, topic=topic, rule_id=rule_id)
             except ModelUnavailable as error:
                 return self.send_json(502, {'error': str(error)})
+            except ValueError as error:
+                return self.send_json(400, {'error': str(error)})
             return self.send_json(200, [{key: item[key] for key in ('id', 'topic', 'question', 'options', 'rule_ids')}
                                         for item in questions])
 

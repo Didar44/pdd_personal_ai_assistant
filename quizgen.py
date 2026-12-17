@@ -21,20 +21,42 @@ ROUND_SIZE = 10
 MIN_PASSAGE = 160
 MAX_PASSAGE = 900
 
-# Короткие названия тем для глав Правил; темы готовых задач берутся из practice_questions.jsonl.
+# Короткие названия тем для всех 27 глав Правил. Темы готовых задач берутся из practice_questions.jsonl
+# (topic_of_chapter, см. ниже) и имеют приоритет; этот словарь — полный запасной вариант на случай, если
+# у главы нет готовых задач, чтобы ни одна глава не превращалась в «тему» из сырого длинного названия.
 SHORT_TOPICS = {
+    'Общие положения': 'Общие положения',
     'Общие обязанности водителей': 'Обязанности водителей',
     'Обязанности пешеходов': 'Пешеходы и переходы',
-    'Пешеходные переходы и остановки маршрутных транспортных средств': 'Пешеходы и переходы',
-    'Расположение транспортных средств на проезжей части дороги': 'Расположение на дороге',
+    'Обязанности пассажиров': 'Обязанности пассажиров',
+    'Сигналы светофора и регулировщика': 'Светофоры',
+    'Применение специальных сигналов': 'Спецсигналы',
     'Применение аварийной сигнализации и знака аварийной остановки': 'Аварийные ситуации',
+    'Маневрирование': 'Маневрирование',
+    'Расположение транспортных средств на проезжей части дороги': 'Расположение на дороге',
+    'Скорость движения': 'Скорость',
+    'Обгон, встречный разъезд': 'Обгон',
+    'Остановка и стоянка': 'Остановка и стоянка',
+    'Проезд перекрестков': 'Перекрёстки',
+    'Пешеходные переходы и остановки маршрутных транспортных средств': 'Пешеходы и переходы',
+    'Движение через железнодорожные пути': 'Железнодорожные переезды',
+    'Движение по автомагистралям': 'Автомагистрали',
+    'Движение в жилых зонах': 'Жилые зоны',
+    'Приоритет маршрутных транспортных средств': 'Маршрутный транспорт',
     'Пользование внешними световыми приборами и звуковыми сигналами': 'Световые приборы и сигналы',
+    'Буксировка механических транспортных средств': 'Буксировка и перевозки',
+    'Учебная езда': 'Учебная езда',
+    'Перевозка пассажиров': 'Буксировка и перевозки',
+    'Перевозка грузов': 'Буксировка и перевозки',
     'Дополнительные требования к движению электрических самокатов, велосипедов, малых электрических '
     'транспортных средств, гужевых повозок, а также прогону животных': 'Велосипеды и самокаты',
     'Обеспечение движения людей с нарушениями опорно-двигательного аппарата': 'Люди с инвалидностью',
     'Движение в транспортной колонне в условиях недостаточной видимости': 'Колонны и плохая видимость',
     'Дополнительные требования к движению беспилотных транспортных средств': 'Беспилотные автомобили',
 }
+# Полный перечень тем, которые может выдать генератор (кроме тех, что уже есть в practice_questions.jsonl):
+# используется StudyAgent, чтобы не терять прогресс по темам сгенерированных вопросов как «неизвестную тему».
+GENERATED_TOPICS = frozenset({'Дорожные знаки', 'Разметка', *SHORT_TOPICS.values()})
 
 
 def extract_json(text):
@@ -92,10 +114,26 @@ class QuizGenerator:
             text += ('\n' if text else '') + self.corpus.chunks[index]['text']
         return text[:MAX_PASSAGE]
 
-    def pick_rules(self, exclude, count, rng):
-        """Пункты из разных глав, которых ученик ещё не видел; когда новые кончаются — любые."""
+    def pick_rules(self, exclude, count, rng, topic=None):
+        """Пункты из разных глав, которых ученик ещё не видел; когда новые кончаются — любые.
+
+        С указанной темой (Тренировка по темам) выбор идёт только из пунктов этой темы."""
         fresh = [rule_id for rule_id in self.passages if rule_id not in exclude]
         pool = fresh if len(fresh) >= count else list(self.passages)
+        if topic:
+            pool = [rule_id for rule_id in pool if self.topic(self.corpus.by_id[rule_id]) == topic]
+            if not pool:
+                # Тема не нашлась среди фрагментов (или их не осталось) — не повторяем весь корпус подряд.
+                fresh_topic = [rule_id for rule_id in self.passages
+                              if rule_id not in exclude and self.topic(self.corpus.by_id[rule_id]) == topic]
+                pool = fresh_topic or [rule_id for rule_id in self.passages
+                                       if self.topic(self.corpus.by_id[rule_id]) == topic]
+            chosen = []
+            options = list(pool)
+            rng.shuffle(options)
+            while len(chosen) < count and options:
+                chosen.append(options.pop())
+            return chosen
         by_chapter = {}
         for rule_id in pool:
             rule = self.corpus.by_id[rule_id]
@@ -170,14 +208,23 @@ class QuizGenerator:
             })
         return result
 
-    def generate(self, model, exclude=(), lang='ru', count=ROUND_SIZE, seed=None):
+    def generate(self, model, exclude=(), lang='ru', count=ROUND_SIZE, seed=None, topic=None, rule_id=None):
         if not model.chat_model:
             raise ModelUnavailable(model.setup_notice or 'Для новых вопросов нужна языковая модель: '
                                                          'укажите ключ API в файле .env.')
         rng = random.Random(seed)
         exclude = {rule_id for rule_id in exclude if isinstance(rule_id, str)}
+        if rule_id is not None:
+            # Вопрос по конкретному пункту (например, по ссылке из ответа чата) — без подбора по теме.
+            if rule_id not in self.passages:
+                raise ValueError('По этому пункту нельзя составить вопрос.')
+            picked = [rule_id]
+        else:
+            picked = self.pick_rules(exclude, count, rng, topic)
+            if topic and not picked:
+                raise ValueError(f'По теме «{topic}» не нашлось пунктов для вопросов.')
         sources = []
-        for rule_id in self.pick_rules(exclude, count, rng):
+        for rule_id in picked:
             rule = self.corpus.by_id[rule_id]
             label = (f'Знак {rule["rule_number"]} «{rule.get("name", "")}»' if rule.get('kind') == 'sign'
                      else rule['chapter'] if rule.get('kind') else f'Пункт {rule["rule_number"]} · {rule["chapter"]}')
@@ -192,7 +239,10 @@ class QuizGenerator:
         except ValueError as error:
             log.warning('Не удалось разобрать вопросы модели: %s', error)
             raise ModelUnavailable('Модель вернула вопросы в неожиданном формате. Попробуйте ещё раз.') from error
-        if len(questions) < max(3, count // 2):
+        # Порог — от того, сколько пунктов реально попало в запрос (picked), а не от изначально
+        # запрошенного count: при фильтре по теме или по одному пункту пул может быть меньше count,
+        # и тогда сравнение с count делало бы даже 100%-ный успех «слишком малым».
+        if len(questions) < max(min(3, len(picked)), len(picked) // 2):
             raise ModelUnavailable('Модель составила слишком мало корректных вопросов. Попробуйте ещё раз.')
         with self.lock:
             for item in questions:

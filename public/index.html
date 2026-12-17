@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ПДД Практика</title>
-  <meta name="claude:search" content="Чат-помощник для подготовки к теории ПДД Казахстана: ответы со ссылками на пункты правил и тренажёр с задачами. Слева история чатов, в центре диалог с иллюстрацией дороги и быстрыми вопросами, справа задачи и прогресс по темам. К вопросу можно приложить фото знака, перекрёстка или билета. Похоже на чат-бот с тестами, как в автошколе.">
+  <meta name="claude:search" content="Платформа подготовки к теории ПДД Казахстана с шестью разделами: Дашборд (готовность к экзамену, план на неделю, рекомендации), Помощник (RAG-чат с кликабельными ссылками на пункты и центром распознавания фото), Центр тренировок (настраиваемые наборы вопросов), Экзамен-симулятор (таймер, проходной балл), Ошибки и обучение (повторяющиеся ошибки, статус освоения), Аналитика (графики точности и активности). Боковое меню слева переключает разделы, в Помощнике отдельно — история чатов.">
   <script>try { const t = localStorage.getItem('pdd-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); document.documentElement.dataset.theme = t; } catch {}</script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,7 +14,10 @@
 </head>
 <body>
   <header class="topbar">
-    <a id="brand" class="brand" href="#practice" aria-label="Открыть тренажёр" data-i18n-aria="openTrainer" title="Тренажёр" data-i18n-title="trainer" aria-pressed="false">
+    <button id="menu-toggle" class="icon-button menu-toggle" type="button" aria-label="Разделы" data-i18n-aria="nav.menuToggle" aria-expanded="false" aria-controls="side-nav">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <a id="brand" class="brand" href="/" aria-label="Открыть чат-помощник" data-i18n-aria="openAssistant" title="ПДД Практика" data-i18n-title="brandName">
       <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="9" y="2" width="14" height="28" rx="5"/><circle cx="16" cy="9" r="3" fill="#ef4d4d"/><circle cx="16" cy="16" r="3" fill="#f5a524"/><circle cx="16" cy="23" r="3" fill="#2fbf71"/></svg>
       <span data-i18n="brandName">ПДД Практика</span>
       <small data-i18n="brandSub">Казахстан</small>
@@ -28,6 +31,9 @@
       <button id="theme-toggle" class="icon-button" type="button" aria-label="Тёмная тема" aria-pressed="false">
         <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
         <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <button id="vision-center-button" class="icon-button" type="button" aria-label="Центр визуального распознавания" data-i18n-aria="vision.open" title="Центр визуального распознавания" data-i18n-title="vision.open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
       <div class="profile">
         <button id="profile-button" class="avatar" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="profile-menu" aria-label="Профиль" data-i18n-aria="profile" title="Профиль" data-i18n-title="profile">
@@ -51,8 +57,35 @@
     </div>
   </header>
 
+  <div id="drawer-overlay" class="drawer-overlay" hidden></div>
   <div class="layout">
-    <aside class="card sidebar" aria-labelledby="chats-title">
+    <nav id="side-nav" class="card side-nav" aria-label="Разделы приложения" data-i18n-aria="nav.sectionsAria">
+      <button type="button" class="side-nav-item" data-section="dashboard" data-target="#dashboard-view" aria-current="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span data-i18n="nav.dashboard">Дашборд</span>
+      </button>
+      <button type="button" class="side-nav-item" data-section="assistant" data-target="#chat-view" aria-current="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4Z"/></svg>
+        <span data-i18n="nav.assistant">Помощник</span>
+      </button>
+      <button type="button" class="side-nav-item" data-section="practice" data-target="#practice" aria-current="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5Z"/><path d="M9 10h6M9 14h6"/></svg>
+        <span data-i18n="nav.practice">Тренажёр</span>
+      </button>
+      <button type="button" class="side-nav-item" data-section="exam" data-target="#exam-view" aria-current="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+        <span data-i18n="nav.exam">Экзамен</span>
+      </button>
+      <button type="button" class="side-nav-item" data-section="mistakes" data-target="#mistakes-view" aria-current="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20Z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".2"/></svg>
+        <span data-i18n="nav.mistakes">Ошибки</span>
+      </button>
+      <button type="button" class="side-nav-item" data-section="analytics" data-target="#analytics-view" aria-current="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M12 20V4M20 20v-7"/></svg>
+        <span data-i18n="nav.analytics">Аналитика</span>
+      </button>
+    </nav>
+    <aside id="chat-sidebar" class="card sidebar" aria-labelledby="chats-title">
       <button id="new-chat" class="new-chat" type="button"><span aria-hidden="true">+</span> <b data-i18n="newChat">Новый чат</b></button>
       <h2 id="chats-title" data-i18n="chats">Чаты</h2>
       <p id="chats-group" class="group-label" hidden data-i18n="recent">Недавние</p>
@@ -128,6 +161,35 @@
           <button id="back-to-chat" class="back" type="button"><span aria-hidden="true">←</span> <span data-i18n="backToChat">Назад к чату</span></button>
           <span id="round-label" class="round-label"></span>
         </div>
+        <div class="practice-setup">
+          <button id="setup-toggle" type="button" class="setup-toggle" aria-expanded="false" aria-controls="setup-panel" data-i18n="setup.toggle">Настроить тренировку</button>
+          <div id="setup-panel" class="setup-panel" hidden>
+            <div class="setup-row">
+              <span class="setup-label" data-i18n="setup.count">Количество вопросов</span>
+              <div id="setup-count" class="setup-options" role="radiogroup" data-i18n-aria="setup.count">
+                <button type="button" data-count="5">5</button>
+                <button type="button" data-count="10" aria-pressed="true">10</button>
+                <button type="button" data-count="20">20</button>
+              </div>
+            </div>
+            <div class="setup-row">
+              <label class="setup-label" for="setup-topic" data-i18n="setup.topic">Тема</label>
+              <select id="setup-topic"></select>
+            </div>
+            <div class="setup-row">
+              <span class="setup-label" data-i18n="setup.difficulty">Сложность</span>
+              <div id="setup-difficulty" class="setup-options" role="radiogroup" data-i18n-aria="setup.difficulty">
+                <button type="button" data-difficulty="any" aria-pressed="true" data-i18n="setup.any">Любая</button>
+                <button type="button" data-difficulty="beginner" data-i18n="setup.beginner">Начальный</button>
+                <button type="button" data-difficulty="intermediate" data-i18n="setup.intermediate">Средний</button>
+                <button type="button" data-difficulty="advanced" data-i18n="setup.advanced">Продвинутый</button>
+              </div>
+            </div>
+            <p class="setup-hint muted" data-i18n="setup.difficultyHint">Сложность определяется тем, сколько пунктов ПДД связаны с вопросом и вашей точностью по теме — это не официальная разметка сложности.</p>
+            <button id="setup-start" type="button" class="primary" data-i18n="setup.start">Начать тренировку</button>
+            <p id="setup-error" class="muted" role="status"></p>
+          </div>
+        </div>
         <div class="track" aria-hidden="true"><span id="progress-bar"></span></div>
         <p id="progress" class="muted" aria-live="polite"></p>
         <ul id="topic-stats" class="topic-stats" aria-label="Результаты по темам" data-i18n-aria="topicResults"></ul>
@@ -136,8 +198,36 @@
         <div id="quiz-sources"></div>
         <button id="next" class="primary" type="button" hidden data-i18n="nextTask">Следующая задача</button>
       </section>
+      <section id="dashboard-view" class="card dashboard" aria-labelledby="chat-title" hidden></section>
+      <section id="exam-view" class="card exam" aria-labelledby="chat-title" hidden></section>
+      <section id="mistakes-view" class="card mistakes" aria-labelledby="chat-title" hidden></section>
+      <section id="analytics-view" class="card analytics" aria-labelledby="chat-title" hidden></section>
     </main>
 
+  </div>
+
+  <div id="vision-overlay" class="vision-overlay" hidden>
+    <div class="vision-panel" role="dialog" aria-modal="true" aria-labelledby="vision-title">
+      <button id="vision-close" class="icon-button source-modal-close" type="button" aria-label="Закрыть" data-i18n-aria="sourceModalClose">×</button>
+      <h2 id="vision-title" data-i18n="vision.title">Центр визуального распознавания</h2>
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" class="tab" id="vision-tab-ask" aria-selected="true" data-i18n="vision.tabAsk">Распознать фото</button>
+        <button type="button" role="tab" class="tab" id="vision-tab-cards" aria-selected="false" data-i18n="vision.tabCards">Флеш-карточки знаков</button>
+      </div>
+      <div id="vision-ask-panel">
+        <p class="muted" data-i18n="vision.askHint">Выберите, что на фото, и прикрепите снимок — вопрос подставится в чат автоматически.</p>
+        <div class="vision-quick-grid">
+          <button type="button" class="quick-action" data-vision-prompt="sign" data-i18n="vision.sign">Дорожный знак</button>
+          <button type="button" class="quick-action" data-vision-prompt="marking" data-i18n="vision.marking">Разметка</button>
+          <button type="button" class="quick-action" data-vision-prompt="intersection" data-i18n="vision.intersection">Перекрёсток</button>
+          <button type="button" class="quick-action" data-vision-prompt="ticket" data-i18n="vision.ticket">Билет экзамена</button>
+        </div>
+      </div>
+      <div id="vision-cards-panel" hidden>
+        <p class="muted" data-i18n="vision.cardsHint">Описание составителей (не текст Правил, картинок знаков в проекте нет) — угадайте знак по описанию.</p>
+        <div id="vision-flashcard" class="vision-flashcard"></div>
+      </div>
+    </div>
   </div>
 </body>
 </html>

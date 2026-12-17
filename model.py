@@ -122,8 +122,11 @@ class ModelClient:
                 self.chat_model = settings.get('OPENROUTER_CHAT_MODEL') or OPENROUTER_DEFAULT_MODEL
             else:
                 self.setup_notice = 'Для подключения Nemotron укажите OPENROUTER_API_KEY в файле .env.'
-        elif self.provider == 'google' and self.google_api_key:
-            self.chat_model = settings.get('GOOGLE_CHAT_MODEL') or GEMINI_DEFAULT_MODEL
+        elif self.provider == 'google':
+            if self.google_api_key:
+                self.chat_model = settings.get('GOOGLE_CHAT_MODEL') or GEMINI_DEFAULT_MODEL
+            else:
+                self.setup_notice = 'Для подключения Gemini укажите GOOGLE_API_KEY в файле .env.'
         elif self.provider == 'openai' and (self.local_provider or (self.api_key and self.api_key != self.trace_key)):
             self.chat_model = settings.get('LLM_CHAT_MODEL') or ('gpt-5-mini' if self.base_url == OPENAI_URL else None)
         self.embedding_model = settings.get('LLM_EMBED_MODEL')

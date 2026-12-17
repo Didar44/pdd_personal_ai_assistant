@@ -6,6 +6,7 @@ from typing import TypedDict
 
 from model import ModelClient, ModelUnavailable
 from pdd import find_numbered, terms
+from quizgen import GENERATED_TOPICS
 from rag import (EMERGENCY_SOURCE, RULE_NUMBER, TOPIC, VAGUE, crash_answer, extract_answer, has_injuries, has_topic,
                  injury_answer, is_crash, normalize, retrieve)
 
@@ -42,6 +43,9 @@ CITATION = re.compile(r'[\[【][\s*_\u200b-\u200d\u2060\ufeff]*'
                       r'(pdd[-‐-―−](?:ru[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?))'
                       r'[\s*_\u200b-\u200d\u2060\ufeff]*[\]】]')
 DASHES = re.compile(r'[‐-―−]')
+# Вопросы тренажёра, сгенерированные моделью, получают id вида «gen-0123456789ab» (quizgen.generate);
+# у StudyAgent нет доступа к их тексту, но прогресс/ошибки по ним всё равно должны засчитываться.
+GENERATED_ID = re.compile(r'^gen-[0-9a-f]{12}$')
 MODEL_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError)
 MAX_MODEL_CALLS = 4
 PASSAGE_LIMIT = 1500
@@ -99,7 +103,9 @@ class StudyAgent:
         self.practice = practice
         self.by_id = {item['id']: item for item in practice}
         self.model = model
-        self.topics = {question['topic'] for question in practice}
+        # Кроме готовых тем добавляем темы, которые может выдать генератор (QuizGenerator.topic): иначе
+        # progress/mistakes по сгенерированным вопросам профиль отбрасывал бы как «неизвестную тему».
+        self.topics = {question['topic'] for question in practice} | GENERATED_TOPICS
         self.graph = None
         if StateGraph:
             graph = StateGraph(Turn)
@@ -150,9 +156,11 @@ class StudyAgent:
                     right, total = value.get('right'), value.get('total')
                     if type(right) is int and type(total) is int and 0 <= right <= total <= 100_000:
                         topics[topic] = {'right': right, 'total': total}
+        # Сгенерированных вопросов нет в self.by_id (StudyAgent не хранит их текст), но их id распознаём по
+        # формату, чтобы не терять ошибки/прогресс ученика по ним как по «неизвестным» вопросам.
         clean = lambda items: list(dict.fromkeys(
             item for item in (items if isinstance(items, list) else [])[:50]
-            if isinstance(item, str) and item in self.by_id))
+            if isinstance(item, str) and (item in self.by_id or GENERATED_ID.fullmatch(item))))
         mistakes, answered = clean(mistakes), clean(answered)
         weak = sorted((topic for topic, stats in topics.items() if stats['total'] and stats['right'] < stats['total']),
                       key=lambda topic: (topics[topic]['right'] / topics[topic]['total'], -topics[topic]['total']))
@@ -195,7 +203,10 @@ class StudyAgent:
     def review(self, profile):
         items = []
         for question_id in reversed(profile['mistakes'][-3:]):
-            item = self.by_id[question_id]
+            item = self.by_id.get(question_id)
+            if not item:
+                # Сгенерированный вопрос: формат id распознан, но текста/пояснения у агента нет, чтобы его разобрать.
+                continue
             items.append({'id': item['id'], 'topic': item['topic'], 'question': item['question'],
                           'correct_answer': item['options'][item['correct_index']],
                           'explanation': item['explanation'],
@@ -207,8 +218,10 @@ class StudyAgent:
         if not isinstance(arguments, dict):
             raise ValueError('Нужен объект с аргументами инструмента.')
         if name == 'get_progress':
+            # Сгенерированные вопросы прошли clean() по формату id, но их темы/текста у агента нет — пропускаем.
             return {'topics': profile['topics'], 'weak_topics': profile['weak_topics'],
-                    'recent_mistakes': [{'id': key, 'topic': self.by_id[key]['topic']} for key in profile['mistakes']]}
+                    'recent_mistakes': [{'id': key, 'topic': self.by_id[key]['topic']} for key in profile['mistakes']
+                                        if key in self.by_id]}
         if name == 'recommend_practice':
             topic = arguments.get('topic', '')
             if not isinstance(topic, str) or len(topic) > 100:
