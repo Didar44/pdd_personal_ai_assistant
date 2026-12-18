@@ -163,6 +163,46 @@ class StudyAgentTest(unittest.TestCase):
         self.assertEqual([rule['id'] for rule in result['sources']], ['pdd-ru-24'])
         self.assertEqual(model.agent_message.call_count, 3)
 
+    def test_self_check_retries_an_answer_without_citations_once(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Обгонять там нельзя.'},
+                                           {'content': 'Обгон на переезде запрещён [pdd-ru-81].'}]
+        result = self.agent(model).run('Можно ли обгонять на железнодорожном переезде?', [], {})
+        self.assertEqual(model.agent_message.call_count, 2)
+        sent = model.agent_message.call_args_list[1][0][0]
+        self.assertTrue(any('Проверка ответа' in str(m.get('content')) for m in sent))
+        self.assertEqual([rule['id'] for rule in result['sources']], ['pdd-ru-81'])
+        # Retry failed: the first answer is kept instead of the local excerpt; no third call.
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Обгонять там нельзя.'}, TimeoutError('Provider timed out')]
+        result = self.agent(model).run('Можно ли обгонять на железнодорожном переезде?', [], {})
+        self.assertEqual((result['mode'], result['text']), ('llm', 'Обгонять там нельзя.'))
+        self.assertEqual(model.agent_message.call_count, 2)
+        # Without the self-check (ablation) and for small talk there is no retry.
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Обгонять там нельзя.'}]
+        StudyAgent(self.corpus, self.practice, model, self_check=False).run('Можно ли обгонять на переезде?', [], {})
+        model.agent_message.side_effect = [{'content': 'Привет! Я репетитор по ПДД.'}]
+        self.agent(model).run('Привет', [], {})
+        self.assertEqual(model.agent_message.call_count, 2)
+
+    def test_requested_task_comes_from_the_trainer_not_from_the_model(self):
+        made_up = {'content': 'Задание: на какой скорости можно обгонять? Правильный ответ: до 60 км/ч.'}
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [made_up, tool_call('recommend_practice', {'topic': 'Обгон'}),
+                                           {'content': 'Вот задание по обгону.'}]
+        result = self.agent(model).run('Дай задание по обгону', [], {})
+        sent = model.agent_message.call_args_list[1][0][0]
+        hints = [m['content'] for m in sent if 'Проверка ответа' in str(m.get('content'))]
+        self.assertIn('recommend_practice', hints[0])
+        self.assertEqual(result['practice']['topic'], 'Обгон')
+        # The model ignores the retry too: the agent picks the task itself.
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [made_up, made_up]
+        result = self.agent(model).run('Дай задание по обгону', [], {})
+        self.assertEqual((result['mode'], result['practice']['topic']), ('llm', 'Обгон'))
+        self.assertNotIn('correct_index', result['practice'])
+
     def test_unknown_citation_is_removed_and_provider_failure_uses_local_answer(self):
         model = Mock(chat_model='simulation')
         model.agent_message.side_effect = [{'content': 'Красный запрещает движение [pdd-ru-24], штраф [pdd-ru-99].'}]

@@ -92,6 +92,9 @@ def build_server(host='127.0.0.1', port=None):
             return agent
 
     class Handler(BaseHTTPRequestHandler):
+        # A client that announces more bytes than it sends must not hold a server thread forever.
+        timeout = 15
+
         def send_content(self, status, content_type, body):
             self.send_response(status)
             self.send_header('Content-Type', f'{content_type}; charset=utf-8')
@@ -136,11 +139,23 @@ def build_server(host='127.0.0.1', port=None):
             try:
                 size = int(self.headers.get('Content-Length', '0'))
                 # Запрос с фото крупнее: base64 добавляет к размеру файла треть.
-                if not 0 < size <= (6 * 1024 * 1024 if path == '/api/chat' else 16384):
+                limit = 6 * 1024 * 1024 if path == '/api/chat' else 16384
+                if size > limit:
+                    self.discard_body(size)
+                    return self.send_json(400, {'error': 'Запрос слишком большой: фото должно быть не больше 4 МБ.'})
+                if size <= 0:
                     raise ValueError('Invalid body size')
-                data = json.loads(self.rfile.read(size))
+                self.connection.settimeout(3)  # a pause of 3 s inside a body means the rest will not come
+                body = self.rfile.read(size)
+                if len(body) < size:
+                    raise ValueError('Body shorter than Content-Length')
+                data = json.loads(body)
                 if not isinstance(data, dict):
                     raise ValueError('Body must be an object')
+            except TimeoutError:
+                # Content-Length больше, чем клиент прислал: отвечаем, а не ждём недостающие байты.
+                self.close_connection = True
+                return self.send_json(400, {'error': 'Некорректный запрос.'})
             except (ValueError, UnicodeError):
                 return self.send_json(400, {'error': 'Некорректный запрос.'})
             if path in {'/api/chat', '/api/ask'}:
@@ -148,6 +163,19 @@ def build_server(host='127.0.0.1', port=None):
             if path == '/api/practice/new':
                 return self.new_practice(data)
             return self.grade(data)
+
+        def discard_body(self, size):
+            """Reads an oversized body before answering: otherwise the browser sees a dropped connection, not the error."""
+            self.close_connection = True
+            left = min(size, 64 * 1024 * 1024)
+            try:
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1024 * 1024))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
 
         def ask(self, data):
             try:

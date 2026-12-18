@@ -20,6 +20,8 @@ SIGN_INTENT = re.compile(r'\b(?:знак(?:и|а|ов|ом|у|ами|ах)?\b(?!
                          r'треугольн\w*|круг\w*|ромб\w*|квадрат\w*|прямоугольн\w*|восьмиуголь\w*|кайм\w*|'
                          r'надпис\w*|стрелк\w*|кирпич\w*|stop|стоп(?![-\w]))', re.I)
 SUBITEM = re.compile(r'^\d+(?:-\d+)?\)\s')
+# «пункт 24», «п. 168-1». A dotted number («пункт 10.2») is Russian-style numbering, not a rule of this corpus.
+RULE_NUMBER = re.compile(r'\b(?:пункт[а-я]*|п\.)\s*(\d+(?:-\d+)?)(?![.,]?\d)', re.I)
 DEFINITION = re.compile(r'^(\d+(?:-\d+)?)\)\s*(.+?)\s+[-–—]\s+')
 DEFINITION_QUERY = re.compile(r'\b(?:что такое|что значит|что означает|что называется|кто такой|кто такая|кто считается|'
                               r'что понимается под|определени\w*|термин\w*|понятие|отличает\w*|разниц\w*)\b')
@@ -203,8 +205,15 @@ class Corpus:
     embedder, плотного поиска). Параметры analyzer, chunking и expansion нужны для абляций в evaluate.py.
     """
 
+    # Chosen on dev questions only (rag_test + rag_signs with typos, upper case, chatty prefix, translit, English,
+    # Kazakh): lower-casing the embedder query did not help; dense-only below 30% known words fixed Kazakh/English;
+    # the embedder also gets the thesaurus expansion («трос» → «гибкая сцепка буксировка»).
+    dense_lower = 'caps'  # lower-case only questions typed in CAPS: on dev this fixed CAPS and hurt nothing else
+    dense_only_below = 0.3
+    dense_expand = True
+
     def __init__(self, analyzer=None, chunking=True, expansion=True, method='hybrid', embedder=None,
-                 k1=1.5, b=0.75, weights=(1.0, 1.0, 3.0), chunk_chars=300, appendices=True, appendix_weight=0.3):
+                 k1=1.5, b=0.75, weights=(1.0, 1.0, 5.0), chunk_chars=300, appendices=True, appendix_weight=0.3):
         self.rules = load_jsonl('pdd_rules.jsonl')
         # Лексический индекс только по основному тексту: для вопросов не о знаках статистики BM25 и TF-IDF
         # остаются такими же, как без приложений. Фрагменты основного текста идут первыми, номера совпадают.
@@ -298,6 +307,14 @@ class Corpus:
     def document_text(self, chunk):
         return f"{self.by_id[chunk['rule_id']]['chapter']}\n{chunk['text']}"
 
+    def known_share(self, question):
+        """Share of the question's words that occur in the Rules: ~1 for Russian, ~0 for English, Kazakh, translit."""
+        if getattr(self, 'vocabulary', None) is None:
+            self.vocabulary = {term for chunk in self.chunks for term in terms(chunk['text'], self.analyzer)}
+            self.vocabulary |= set(terms(' '.join(THESAURUS), self.analyzer))
+        words = list(dict.fromkeys(terms(question, self.analyzer)))
+        return sum(word in self.vocabulary for word in words) / len(words) if words else 1.0
+
     # --- Ранжирование -------------------------------------------------------------------------
     def rank_chunks(self, scores):
         order = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
@@ -317,19 +334,22 @@ class Corpus:
 
     def definition_chunks(self, query):
         """Для вопросов-определений находит фрагменты п. 2, термин которых совпадает с леммами запроса."""
-        if not DEFINITION_QUERY.search(query.lower()):
+        match = DEFINITION_QUERY.search(query.lower())
+        if not match:
             return []
         # Полные леммы: префиксы склеили бы «светофор» и «светоотражающий».
         mode = 'lemma' if self.analyzer.startswith('lemma') else self.analyzer
-        wanted = set(terms(query, mode)) - set(terms('отличаться разница термин определение понятие правило '
-                                                     'называться пониматься', mode))
+        service = set(terms('отличаться разница термин определение понятие правило называться пониматься', mode))
+        wanted = set(terms(query, mode)) - service
+        # Words before «что такое …» («слушай, сдаю на права через неделю: …») are not part of the question.
+        tail = set(terms(query[match.start():], mode)) - service
         hits = []
         for index, chunk in enumerate(self.chunks):
             if chunk['term']:
                 # Термин должен целиком встретиться в вопросе; пояснение в скобках не учитывается.
                 term = set(terms(re.sub(r'\(.*?\)', ' ', chunk['term']), mode))
                 # Термин покрывает хотя бы половину значимых слов: «жест регулировщика» — не вопрос об определении.
-                if term and term <= wanted and 2 * len(term) >= len(wanted):
+                if term and term <= wanted and 2 * len(term) >= min(len(wanted), len(tail) or len(wanted)):
                     hits.append((len(term), -len(chunk['term']), index))
         return [index for *_, index in sorted(hits, reverse=True)]
 
@@ -339,7 +359,7 @@ class Corpus:
         dense_query — текст для эмбеддинга (вопрос как его ввёл пользователь); лексика ищет по question.
         """
         query = expand(question) if self.expansion else question
-        explicit = re.search(r'(?:пункт[а-я]*|п\.)\s*(\d+(?:-\d+)?)', question.lower())
+        explicit = RULE_NUMBER.findall(question)
         about_signs = bool(SIGN_INTENT.search(question))
         lexical = self if about_signs or self.main is None else self.main
         rankings, weights = [], []
@@ -351,9 +371,16 @@ class Corpus:
             weights.append(self.weights['char'])
         if self.method in ('dense', 'hybrid') and self.embedder:
             try:
-                rankings.append(self.rank_chunks(self.dense_scores(dense_query or question)))
+                text = dense_query or question
+                if self.dense_lower is True or (self.dense_lower == 'caps' and text.isupper()):
+                    text = text.lower()
+                text = expand(text) if self.dense_expand else text
+                rankings.append(self.rank_chunks(self.dense_scores(text)))
                 weights.append(self.weights['dense'])
-            except (OSError, ValueError, KeyError) as error:
+                if self.method == 'hybrid' and self.known_share(question) < self.dense_only_below:
+                    # Lexical rankings of a question in another language or script are noise: trust the embeddings.
+                    rankings, weights = rankings[-1:], weights[-1:]
+            except Exception as error:  # noqa: BLE001 — any embedder failure: fall back to lexical, never fail the search
                 # Без эмбеддингов поиск остаётся лексическим, но причина должна быть видна в журнале сервера.
                 if repr(error) != repr(self.last_error):
                     logging.getLogger('pdd.search').warning('Плотный поиск недоступен, используется лексический: %r', error)
@@ -368,7 +395,7 @@ class Corpus:
         if definitions:
             order = definitions[:1] + [index for index in order if index != definitions[0]]
         numbered = find_numbered(self, question)
-        wanted = [numbered['id']] if numbered else [f'pdd-ru-{explicit[1]}'] if explicit else []
+        wanted = [numbered['id']] if numbered else [f'pdd-ru-{number}' for number in explicit]
         wanted += [rule['id'] for rule in find_named(self, question)]
         first = [i for key in dict.fromkeys(wanted) if key in self.by_id
                  for i, c in enumerate(self.chunks) if c['rule_id'] == key]

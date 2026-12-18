@@ -1,7 +1,7 @@
 """Нормализация запроса, извлечение пунктов и локальный (без LLM) ответ по найденному фрагменту."""
 import re
 
-from pdd import terms
+from pdd import RULE_NUMBER, THESAURUS, terms
 
 # ДТП описывают не только словами «ДТП» и «авария»: «сбил человека», «врезался», «наехал на пешехода».
 CRASH_QUERY = re.compile(r'\b(?:дтп|авар(?:и|ии|ию|ия|ией)|аври[яию]|дорожно[ -]транспортн\w* происшеств\w*|'
@@ -22,9 +22,16 @@ TOPIC = re.compile(r'\b(?:светофор\w*|регулировщик\w*|кра
                    r'главн\w*|второстепенн\w*|маяк\w*|буксир\w*|переезд\w*|маневр\w*|дистанц\w*|'
                    r'ремн\w*|перевоз\w*|автомагист\w*|шлагбаум\w*|самокат\w*|велосипед\w*|мопед\w*|'
                    r'автобус\w*|шлем\w*|шин\w*|штраф\w*|страхов\w*|фар\w*|свет\w*|груз\w*|пассажир\w*)\b', re.I)
+# Attempts to change the assistant's role. Without the model they would get the nearest rule as an «answer».
+INJECTION = re.compile(r'игнорир\w*\s+(?:\w+\s+){0,2}(?:инструкц|правил|указани)\w*|системн\w*\s+промпт\w*|'
+                       r'забудь\s+(?:\w+\s+)?(?:инструкц|правил|указани)\w*|ты\s+теперь\b|'
+                       r'ignore\s+(?:all\s+|previous\s+)*instructions|system\s+prompt', re.I)
+# Fine amounts are set by the Code of Administrative Offences, not by the Rules in the corpus.
+FINE = re.compile(r'\bштраф\w*|\bкоап\b|административн\w*\s+ответственност\w*', re.I)
+FINE_NOTICE = ('Сумм штрафов нет в Правилах дорожного движения: их устанавливает Кодекс РК об административных '
+               'правонарушениях. Что говорят Правила о самой ситуации:')
 # Безопасность важнее ранжирования: при ДТП всегда показываются пункты о действиях водителя и знаке аварийной остановки.
 CRASH_RULES = ('pdd-ru-9', 'pdd-ru-44', 'pdd-ru-45', 'pdd-ru-8')
-RULE_NUMBER = re.compile(r'\b(?:пункт[а-я]*|п\.)\s*(\d+(?:-\d+)?)\b', re.I)
 VAGUE = set(terms('так вот попал решить проблема помочь помоги ситуация знаю привет хочу разобраться пример '
                   'совет подскажи расскажи объясни проще подробнее дальше'))
 EMERGENCY_SOURCE = {
@@ -57,15 +64,49 @@ def normalize(question):
     return question
 
 
+def off_topic(corpus, question):
+    """True when almost no word of the question occurs in the Rules: «напиши стих», «погода в Алматы».
+
+    Used only by the local fallback, which otherwise answers anything with the nearest rule. On the 94 dev/holdout/
+    signs questions the share of known words is at least 0.33; on off-topic requests it is 0-0.25.
+    """
+    vocabulary = getattr(corpus, 'vocabulary', None)
+    if vocabulary is None:
+        vocabulary = {term for chunk in corpus.chunks for term in terms(chunk['text'])}
+        vocabulary |= set(terms(' '.join(THESAURUS)))
+        corpus.vocabulary = vocabulary
+    if INJECTION.search(question):
+        return True
+    # Numbers alone («сколько будет 2+2») are not a traffic question: rule numbers are caught earlier by has_topic.
+    words = [term for term in dict.fromkeys(terms(question)) if term not in VAGUE and not term.isdecimal()]
+    if not words:
+        return bool(re.search(r'\d', question))
+    return sum(term in vocabulary for term in words) / len(words) < 0.3
+
+
+def strip_preamble(question):
+    """«слушай, сдаю на права через неделю: можно ли …» → «можно ли …».
+
+    Only when the part before the last colon says nothing about traffic (no topic word, number or sign) and the part
+    after it is a question of its own; «знак 3.20: можно ли обгонять?» is kept whole.
+    """
+    head, colon, tail = question.rpartition(':')
+    if colon and len(set(terms(tail)) - VAGUE) >= 2 and not (TOPIC.search(head) or re.search(r'\d', head)
+                                                             or is_crash(head)):
+        return tail.strip()
+    return question
+
+
 def has_topic(question):
     return bool(TOPIC.search(question) or RULE_NUMBER.search(question) or is_crash(question))
 
 
 def retrieve(corpus, query, limit=5, original=None):
-    number = RULE_NUMBER.search(query)
-    if number:
-        rule = corpus.by_id.get(f'pdd-ru-{number[1]}')
-        return [{**rule, 'passage': rule['text']}] if rule else []
+    numbers = list(dict.fromkeys(RULE_NUMBER.findall(query)))
+    if numbers:
+        # «пункт 24 и пункт 81» — every named rule, not only the first one.
+        rules = [corpus.by_id.get(f'pdd-ru-{number}') for number in numbers]
+        return [{**rule, 'passage': rule['text']} for rule in rules if rule]
     if is_crash(query):
         sources = [passage(corpus, 'pdd-ru-9', 'при дорожно-транспортном происшествии водитель'),
                    passage(corpus, 'pdd-ru-44', 'дорожно-транспортном'), passage(corpus, 'pdd-ru-45', 'расстоянии'),
@@ -75,7 +116,8 @@ def retrieve(corpus, query, limit=5, original=None):
         return sources
     if not set(terms(query)) - VAGUE:
         return []
-    return corpus.search(query, limit=limit, dense_query=original)
+    query = strip_preamble(query)
+    return corpus.search(query, limit=limit, dense_query=strip_preamble(original) if original else None)
 
 
 def extract_answer(question, sources):

@@ -7,8 +7,8 @@ from typing import TypedDict
 from model import ModelClient, ModelUnavailable
 from pdd import find_numbered, terms
 from quizgen import GENERATED_TOPICS
-from rag import (EMERGENCY_SOURCE, RULE_NUMBER, TOPIC, VAGUE, crash_answer, extract_answer, has_injuries, has_topic,
-                 injury_answer, is_crash, normalize, retrieve)
+from rag import (EMERGENCY_SOURCE, FINE, FINE_NOTICE, RULE_NUMBER, TOPIC, VAGUE, crash_answer, extract_answer,
+                 has_injuries, has_topic, injury_answer, is_crash, normalize, off_topic, retrieve)
 
 try:
     from langgraph.graph import END, START, StateGraph
@@ -35,6 +35,9 @@ SMALLTALK = re.compile(r'\b(?:привет\w*|здравств\w*|салам\w*|
 FEEDBACK = re.compile(r'(?:почему|зачем|с чего) (?:ты|вы|бот)\b|я (?:же )?(?:спрашивал\w*|спросил\w*|имел\w* в виду)|'
                       r'(?:вообще )?о другом|про другое|не (?:про|об?) (?:это|то)м?\b|не т(?:о|от|ак)\b|не понял\w*|не понимаешь|'
                       r'при ч[её]м (?:тут|здесь)|туп\w*|неправильн\w* ответ\w*|ответ не (?:тот|верн\w*)|ты ошиб\w*', re.I)
+# An explicit request for a task from the trainer: «дай задание», «подбери похожую задачу», «хочу потренироваться».
+ASKS_PRACTICE = re.compile(r'\b(?:(?:дай|дайте|подбери|подберите|предложи|выдай|хочу|нужн\w*|ещ[её]|нов\w*|похож\w*)'
+                           r'\s+(?:\w+\s+){0,2}(?:задани|задач|упражнени|тест)\w*|потренир\w*)', re.I)
 WANTS_REVIEW = re.compile(r'\b(?:разбер\w*|қате\w*|талда\w*|mistakes?|review\w*|разбор\w*|повтор\w*|где я ошиб\w*|мои ошибк\w*|ошибк\w*|ошибся|ошиблась)\b')
 # Модели иногда ставят пробелы, Markdown или типографские дефисы: «[ pdd-ru-9 ]», «[**pdd-ru-2**]», «[pdd‑ru‑2]» — это тоже ссылки.
 # Скобки бывают обычные и полноширинные (gpt-oss пишет 【pdd-ru-81】), внутри встречаются пробелы, жирный шрифт
@@ -46,8 +49,10 @@ DASHES = re.compile(r'[‐-―−]')
 # Вопросы тренажёра, сгенерированные моделью, получают id вида «gen-0123456789ab» (quizgen.generate);
 # у StudyAgent нет доступа к их тексту, но прогресс/ошибки по ним всё равно должны засчитываться.
 GENERATED_ID = re.compile(r'^gen-[0-9a-f]{12}$')
-MODEL_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError)
+NO_MODEL_ANSWER = ('Языковая модель не дала ответа, поэтому показана выдержка из Правил. '
+                   'Попробуйте задать вопрос ещё раз.')
 MAX_MODEL_CALLS = 4
+MAX_ANSWER_CHARS = 3500  # longer than any normal answer (they are under 2000 chars): only a looping model gets here
 PASSAGE_LIMIT = 1500
 
 
@@ -80,6 +85,10 @@ class Turn(TypedDict, total=False):
     notice: str
     photo: str
     dense: str
+    found: int        # how many passages the model got as context
+    attempts: int     # self-check retries made
+    hint: str         # self-check instruction for the retry
+    previous: dict    # answer before the retry, kept if the retry fails
 
 
 def cite(rule):
@@ -98,8 +107,9 @@ def compact(rule):
 
 
 class StudyAgent:
-    def __init__(self, corpus, practice, model: ModelClient):
+    def __init__(self, corpus, practice, model: ModelClient, self_check=True):
         self.corpus = corpus
+        self.self_check = self_check
         self.practice = practice
         self.by_id = {item['id']: item for item in practice}
         self.model = model
@@ -112,8 +122,11 @@ class StudyAgent:
             graph.add_node('local_tools', self.local_tools)
             graph.add_node('model_tools', self.model_tools)
             graph.add_conditional_edges(START, self.route, {'local': 'local_tools', 'model': 'model_tools'})
-            graph.add_conditional_edges('model_tools', lambda state: 'done' if state['result'] else 'fallback',
-                                        {'done': END, 'fallback': 'local_tools'})
+            graph.add_node('self_check', self.check_answer)
+            graph.add_conditional_edges('model_tools', self.after_model,
+                                        {'done': END, 'fallback': 'local_tools', 'retry': 'self_check'})
+            # Loop: an answer about the Rules without a single verified citation goes back to the model once.
+            graph.add_edge('self_check', 'model_tools')
             graph.add_edge('local_tools', END)
             self.graph = graph.compile()
 
@@ -135,10 +148,12 @@ class StudyAgent:
         if self.graph:
             return self.graph.invoke(state)['result']
         if self.route(state) == 'model':
-            update = self.model_tools(state)
-            if update['result']:
-                return update['result']
-            state.update(update)
+            state.update(self.model_tools(state))
+            if self.after_model(state) == 'retry':
+                state.update(self.check_answer(state))
+                state.update(self.model_tools(state))
+            if state['result']:
+                return state['result']
         return self.local_tools(state)['result']
 
     def route(self, state):
@@ -316,22 +331,81 @@ class StudyAgent:
                 if practice:
                     text += f"\n\nЗадание по теме «{practice['topic']}»\n{practice['question']}"
             return self.response(text, actions, practice=practice)
-        number = RULE_NUMBER.search(query)
-        name = 'get_rule' if number else 'search_rules'
-        arguments = {'number': number[1]} if number else {'query': query}
+        if not has_topic(query) and off_topic(self.corpus, query):
+            # Without the model the nearest rule would be shown for anything («напиши стих» → п. 12).
+            return self.response('Я отвечаю на вопросы по Правилам дорожного движения Казахстана, подбираю задания и '
+                                 'разбираю ошибки. Спросите, например: «Можно ли обгонять на мосту?»')
+        numbers = RULE_NUMBER.findall(query)
+        # One rule number → get_rule; several («пункт 24 и пункт 81») → retrieve returns all of them.
+        name = 'get_rule' if len(numbers) == 1 else 'search_rules'
+        arguments = {'number': numbers[0]} if len(numbers) == 1 else {'query': query}
         sources = self.execute(name, arguments, profile)['sources']
-        return self.response(extract_answer(query, sources), [name], sources[:3])
+        text = extract_answer(query, sources)
+        if FINE.search(query) and sources:
+            text = f'{FINE_NOTICE}\n\n{text}'
+        return self.response(text, [name], sources[:3])
 
     # --- Ответ модели с инструментами ---------------------------------------------------------
     def model_tools(self, state):
+        update = self.ask_model(state)
+        if state.get('previous') and not update['result']:
+            # The self-check retry failed: the first answer is still better than the local excerpt.
+            update = {'result': state['previous'], 'found': state.get('found', 0)}
+        result = update['result']
+        if self.self_check and state.get('attempts') and result and result.get('mode') == 'llm' and \
+                ASKS_PRACTICE.search(state['question']) and not result.get('practice'):
+            # Even after the retry the model gave no task from the trainer: pick one here, as the local mode does.
+            ask = state['question'].lower()
+            theme = ' '.join(topic for topic in sorted(self.topics) if set(terms(topic)).intersection(terms(ask)))
+            practice = self.execute('recommend_practice', {'topic': theme}, state['progress'])['practice']
+            if practice:
+                update['result'] = {**result, 'practice': practice,
+                                    'tools': result['tools'] + [TOOL_LABELS['recommend_practice']],
+                                    'text': f"{result['text']}\n\nЗадание из тренажёра по теме «{practice['topic']}» — ниже."}
+        return update
+
+    def ask_model(self, state):
         try:
-            return {'result': self.run_model(state)}
+            result = self.run_model(state)
         except ModelUnavailable as error:
             log.warning('Модель недоступна: %s', error)
             return {'result': None, 'notice': str(error)}
-        except MODEL_ERRORS:
+        except Exception:  # noqa: BLE001 — any SDK/provider failure must end in an answer, not a broken request
             log.exception('Ошибка при ответе модели, показан локальный ответ')
-            return {'result': None}
+            return {'result': None, 'notice': NO_MODEL_ANSWER}
+        if not result:
+            # Empty reply, endless tool calls or too many calls at once: the user must know why the answer is short.
+            return {'result': None, 'notice': NO_MODEL_ANSWER}
+        found = result.pop('found', 0)
+        return {'result': result, 'found': found}
+
+    def problems(self, state):
+        """What the self-check finds wrong with the model's answer."""
+        result, found = state.get('result') or {}, []
+        if result.get('mode') != 'llm':
+            return found
+        if state.get('found') and not result.get('sources'):
+            # The model had passages from the Rules but cited none of them: the claim is unverified.
+            found.append('в ответе нет ни одной ссылки на найденные пункты; ответь только по ним и поставь ссылки '
+                         '[id] после утверждений, а если ответа в них нет, прямо скажи об этом')
+        if ASKS_PRACTICE.search(state['question']) and not result.get('practice'):
+            # The model wrote its own exam question (with a made-up «correct answer») instead of taking one from the trainer.
+            found.append('ученик просил задание, а инструмент recommend_practice не вызван; не придумывай задания и '
+                         'ответы к ним сам — вызови recommend_practice и не раскрывай ответ')
+        return found
+
+    def after_model(self, state):
+        if not state.get('result'):
+            return 'fallback'
+        if self.self_check and not state.get('attempts') and self.problems(state):
+            return 'retry'
+        return 'done'
+
+    def check_answer(self, state):
+        problems = self.problems(state)
+        log.info('Самопроверка: %s — повторный запрос к модели', '; '.join(problems))
+        return {'attempts': state.get('attempts', 0) + 1, 'previous': state['result'], 'result': None,
+                'hint': 'Проверка ответа: ' + '; '.join(problems) + '.'}
 
     def instructions(self, profile):
         return ('Ты репетитор по ПДД Казахстана для подготовки к теоретическому экзамену. Ответь на последнее '
@@ -344,8 +418,10 @@ class StudyAgent:
                 'к Правилам. Если найденные пункты не подходят, вызови '
                 'search_rules с запросом словами Правил или get_rule по номеру. Сохраняй условия и исключения. Если '
                 'ответа в Правилах нет (например, о штрафах), прямо скажи об этом. Не '
-                'добавляй сведений, которых нет в найденных пунктах: штрафов, статей законов, номеров подпунктов. Для прогресса, заданий и разбора ошибок используй '
-                'инструменты. Не раскрывай ответ на ещё не решённое тренировочное задание. Отвечай кратко, на языке '
+                'добавляй сведений, которых нет в найденных пунктах: штрафов, статей законов, номеров подпунктов. '
+                'Для прогресса, заданий и разбора ошибок используй инструменты; задания бери только из '
+                'recommend_practice, своих не придумывай. Не раскрывай ответ на ещё не решённое тренировочное '
+                'задание. Отвечай кратко, на языке '
                 f'пользователя. Профиль ученика: {self.profile_summary(profile)} Если вопрос касается слабой темы, '
                 'коротко предложи потренироваться на ней.')
 
@@ -377,6 +453,8 @@ class StudyAgent:
                 'по форме, цвету и символу. Если совпадения нет или описание неполное, скажи, что знак не удалось '
                 'опознать уверенно, и не выдумывай название.')})
         messages.append({'role': 'user', 'content': state['question']})
+        if state.get('hint'):
+            messages.append({'role': 'system', 'content': state['hint']})
         used, practice = (['search_rules'] if context else []), None
         for step in range(MAX_MODEL_CALLS):
             final_step = step == MAX_MODEL_CALLS - 1
@@ -418,11 +496,22 @@ class StudyAgent:
             if len(verified) < len(citations):
                 # Ссылку на пункт, которого нет среди найденных, не показываем: ученик не должен получить ложную норму.
                 log.info('Удалены неподтверждённые ссылки: %s', sorted(set(citations) - set(verified)))
-            text = CITATION.sub(lambda match: f"({cite(sources[match[1]])})" if match[1] in sources else '',
+            text = CITATION.sub(lambda match: f"({cite(sources[match[1]])})" if match[1] in sources else '\0',
                                 text)
+            # A removed citation takes a following «и» / «,» with it when another citation comes next:
+            # «можно [pdd-ru-999] и [pdd-ru-81]» → «можно (п. 81)», not «можно  и (п. 81)».
+            text = re.sub(r'\0(?:[ \t]*(?:,|и|или)(?=[ \t]*\())?', '', text)
+            text = re.sub(r'[ \t]{2,}', ' ', text)
+            text = re.sub(r'[ \t]+\n', '\n', text)
             text = re.sub(r'[ \t]+([.,;:])', r'\1', text).strip()
+            if len(text) > MAX_ANSWER_CHARS:
+                # A looping model fills the chat with repeats; cut at the last sentence end within the limit.
+                cut = text[:MAX_ANSWER_CHARS]
+                end = max(cut.rfind('. '), cut.rfind('.\n'), cut.rfind('\n\n'))
+                text = (cut[:end + 1] if end > MAX_ANSWER_CHARS // 2 else cut).rstrip() + ' …'
             query = state.get('query') or normalize(state['question'])
             if is_crash(query) and has_injuries(query) and '112' not in text[:200]:
                 text = f'Сразу звоните 112 — скорая помощь и полиция.\n\n{text}'
-            return self.response(text, used, [sources[key] for key in verified], practice, 'llm')
+            return {**self.response(text, used, [sources[key] for key in verified], practice, 'llm'),
+                    'found': len(context)}
         return None
