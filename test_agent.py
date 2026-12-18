@@ -464,6 +464,14 @@ class StudyAgentTest(unittest.TestCase):
         self.assertFalse(off_topic(self.corpus, 'мопед жүргізуге неше жастан рұқсат етіледі?'))
         self.assertTrue(off_topic(self.corpus, 'алматыда ауа райы қандай?'))
 
+    def test_a_word_used_once_in_the_rules_does_not_make_a_request_on_topic(self):
+        from rag import off_topic
+        # «погода» occurs once, in the vehicle admission document; the request is still off-topic.
+        for question in ('какая погода в Алматы', 'посоветуй фильм на вечер', 'помоги с домашкой по математике'):
+            with self.subTest(question=question):
+                self.assertTrue(off_topic(self.corpus, question))
+        self.assertFalse(off_topic(self.corpus, 'можно ли ездить на лысой резине'))
+
     def test_kazakh_typed_without_its_letters_or_in_latin_is_kazakh(self):
         from pdd import kazakh_query
         from rag import off_topic

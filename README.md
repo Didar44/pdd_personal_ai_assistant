@@ -142,7 +142,7 @@ python app.py
 python evaluate.py                 # абляция поиска на dev и holdout
 python evaluate.py --agent 40      # + агент на 40 вопросах holdout и 24 вопросах о знаках
 python evaluate.py --agent 40 --judge 120   # + LLM без RAG против агента с RAG (лимит новых вызовов модели)
-python -m unittest test_agent test_quizgen   # 44 теста (36 + 8)
+python -m unittest test_agent test_quizgen   # 45 тестов (37 + 8)
 python tools/tune.py               # подбор весов RRF на dev
 python tools/build_notebook.py     # пересобрать evaluation.ipynb из latest.json
 python tools/under_the_hood.py     # «Под капотом»: страница с разбором вопроса по шагам (для демо)

@@ -1,5 +1,6 @@
 """Нормализация запроса, извлечение пунктов и локальный (без LLM) ответ по найденному фрагменту."""
 import re
+from collections import Counter
 
 from pdd import RULE_NUMBER, THESAURUS, kazakh_query, terms
 
@@ -88,7 +89,12 @@ def off_topic(corpus, question):
         mode, vague, threshold = None, VAGUE, 0.3
     vocabulary = getattr(corpus, 'vocabulary', None)
     if vocabulary is None:
-        vocabulary = {term for chunk in corpus.chunks for term in terms(chunk['text'], mode)}
+        # A Russian word counts as a Rules word only if at least 2 fragments use it: a one-off word («погода» in «днем
+        # в солнечную погоду» of the vehicle admission document) made «какая погода в Алматы» look half on-topic.
+        # Not for Kazakh: there it also rejected a traffic question («Көліктің есігін ашпас бұрын не істеу керек?»).
+        counts = Counter(term for chunk in corpus.chunks for term in set(terms(chunk['text'], mode)))
+        least = 1 if mode == 'prefix' else 2
+        vocabulary = {term for term, count in counts.items() if count >= least}
         vocabulary |= set(terms(' '.join(THESAURUS), mode))
         corpus.vocabulary = vocabulary
     # Numbers alone («сколько будет 2+2») are not a traffic question: rule numbers are caught earlier by has_topic.
