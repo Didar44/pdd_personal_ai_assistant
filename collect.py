@@ -9,9 +9,21 @@ from pathlib import Path
 from pdd import ROOT
 
 SOURCE_URL = 'https://old.adilet.zan.kz/rus/docs/V2300033003'
+SOURCE_URL_KK = 'https://old.adilet.zan.kz/kaz/docs/V2300033003'
 SOURCE_DIR = ROOT / 'data' / 'source'
 SNAPSHOT = SOURCE_DIR / 'adilet-534-ru.html'
+SNAPSHOT_KK = SOURCE_DIR / 'adilet-534-kk.html'
 MANIFEST = SOURCE_DIR / 'manifest.json'
+
+# The official Kazakh text of the same order has the same rule numbers; only the markup words differ.
+LANGUAGES = {
+    'ru': {'start': r'Правила дорожного движения', 'end': 'Приложение 1 к Правилам<br>',
+           'chapter': r'Глава\s+(\d+)\.\s+(.+)', 'excluded': r'Исключ[её]н', 'footnote': 'Сноска.',
+           'appendix': r'Приложение\s+1 к Правилам', 'url': SOURCE_URL},
+    'kk': {'start': r'Жол жүрісі қағидалары', 'end': 'Жол жүрісі қағидаларына<br>1-қосымша',
+           'chapter': r'(\d+)\s*-\s*тарау\.\s*(.+)', 'excluded': r'[Аа]лып тасталды', 'footnote': 'Ескерту.',
+           'appendix': r'қағидаларына\s+1-қосымша', 'url': SOURCE_URL_KK},
+}
 
 
 def plain_text(fragment):
@@ -20,48 +32,70 @@ def plain_text(fragment):
     return re.sub(r' +([,.;:])', r'\1', text)
 
 
-def extract_rules(html, snapshot_date):
-    start = re.search(r'<h3\b[^>]*>\s*Правила дорожного движения\s*</h3>', html, re.I)
-    end = html.find('Приложение 1 к Правилам<br>', start.end()) if start else -1
+def extract_rules(html, snapshot_date, language='ru'):
+    markup = LANGUAGES[language]
+    start = re.search(rf'<h3\b[^>]*>\s*{markup["start"]}\s*</h3>', html, re.I)
+    end = html.find(markup['end'], start.end()) if start else -1
     if end < 0:
         raise ValueError('В документе не найдены границы основного текста Правил.')
 
     rules = []
     chapter = current = None
+    last = (0,)
     block = r'<(h3|p)\b([^>]*)>(.*?)</\1>'
     for tag, attributes, body in re.findall(block, html[start.end():end], re.I | re.S):
         if re.search(r'''\bclass=["'][^"']*\bnote\b''', attributes, re.I):
             continue
         text = plain_text(body)
         if tag.lower() == 'h3':
-            chapter = re.fullmatch(r'Глава\s+(\d+)\.\s+(.+)', text)
+            chapter = re.fullmatch(markup['chapter'], text)
             current = None
             continue
-        if not chapter or not text or text.startswith('Сноска.'):
+        if not chapter or not text or text.startswith(markup['footnote']):
             continue
         numbered = re.fullmatch(r'(\d+(?:-\d+)?)\.\s+(.+)', text)
+        order = tuple(int(part) for part in numbered[1].split('-')) if numbered else None
+        if numbered and current and rules and order <= last:
+            # Rule numbers only grow: «1. көлік құралдарына – 60 км» inside п. 73 of the Kazakh text is a
+            # sub-item typed as «1.» instead of «1)», not rule 1.
+            current['text'] += f'\n{numbered[1]}) {numbered[2]}'
+            continue
         if numbered:
             number, content = numbered.groups()
+            last = order
             current = None
-            if re.match(r'Исключ[её]н', content):
+            if re.match(markup['excluded'], content):
                 continue
             anchor = re.search(r'''\bid=["']([^"']+)["']''', attributes)
             current = {
-                'id': f'pdd-ru-{number}',
+                'id': f'pdd-{language}-{number}',
                 'chapter_number': int(chapter[1]),
                 'chapter': chapter[2],
                 'rule_number': number,
-                'language': 'ru',
+                'language': language,
                 'text': content,
-                'source_url': f'{SOURCE_URL}#{anchor[1]}' if anchor else SOURCE_URL,
+                'source_url': f'{markup["url"]}#{anchor[1]}' if anchor else markup['url'],
                 'snapshot_date': snapshot_date,
             }
             rules.append(current)
-        elif current and not re.search(r'Приложение\s+1 к Правилам', text):
+        elif current and not re.search(markup['appendix'], text):
             current['text'] += '\n' + text
 
     if len(rules) < 50 or len({rule['id'] for rule in rules}) != len(rules):
         raise ValueError('Корпус слишком мал или содержит повторяющиеся номера. Проверьте HTML.')
+    return rules
+
+
+def extract_rules_kk(html, snapshot_date, russian):
+    """The Kazakh text of the Rules: the same rule numbers as the Russian one, or the snapshots are of different editions."""
+    rules = extract_rules(html, snapshot_date, 'kk')
+    numbers, expected = [rule['rule_number'] for rule in rules], [rule['rule_number'] for rule in russian]
+    if numbers != expected:
+        missing, extra = sorted(set(expected) - set(numbers)), sorted(set(numbers) - set(expected))
+        raise ValueError(f'Нумерация казахского текста не совпадает с русским: нет {missing}, лишние {extra}.')
+    for rule in rules:
+        # «23-тармақ» is how a rule is cited in Kazakh («п. 23» in Russian).
+        rule['label'] = f"{rule['rule_number']}-тармақ"
     return rules
 
 
@@ -265,9 +299,12 @@ def main():
     parser = argparse.ArgumentParser(description='Собрать корпус ПДД из HTML-снимка «Әділет».')
     parser.add_argument('source_file', type=Path, nargs='?')
     parser.add_argument('snapshot_date', type=date.fromisoformat, nargs='?')
+    parser.add_argument('--kazakh', nargs=2, metavar=('HTML', 'DATE'),
+                        help='Новый снимок казахского текста того же приказа и дата его получения.')
     args = parser.parse_args()
     if bool(args.source_file) != bool(args.snapshot_date):
         parser.error('Укажите и HTML-файл, и дату получения снимка.')
+    previous = json.loads(MANIFEST.read_text(encoding='utf-8')) if MANIFEST.is_file() else {}
     original = (args.source_file or SNAPSHOT).read_bytes()
     snapshot_date = (args.snapshot_date.isoformat() if args.source_file else
                      json.loads(MANIFEST.read_text(encoding='utf-8'))['snapshot_date'])
@@ -283,13 +320,28 @@ def main():
     manifest['signs_and_markings'] = len(signs)
     admission = extract_admission(original.decode('utf-8-sig'), snapshot_date)
     manifest['vehicle_admission'] = len(admission)
+    outputs = [('pdd_rules.jsonl', rules), ('pdd_signs.jsonl', signs), ('pdd_admission.jsonl', admission)]
+    if args.kazakh or SNAPSHOT_KK.is_file():
+        kazakh_file = Path(args.kazakh[0]) if args.kazakh else SNAPSHOT_KK
+        kazakh_original = kazakh_file.read_bytes()
+        kazakh_date = (date.fromisoformat(args.kazakh[1]).isoformat() if args.kazakh else
+                       previous['kazakh']['snapshot_date'])
+        kazakh = extract_rules_kk(kazakh_original.decode('utf-8-sig'), kazakh_date, rules)
+        if args.kazakh:
+            SNAPSHOT_KK.write_bytes(kazakh_original)
+        manifest['kazakh'] = {'source_url': SOURCE_URL_KK, 'snapshot_date': kazakh_date,
+                              'sha256': (hashlib.sha256(kazakh_original).hexdigest() if args.kazakh else
+                                         previous['kazakh']['sha256']),
+                              'rules': len(kazakh)}
+        outputs.append(('pdd_rules_kk.jsonl', kazakh))
     MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
-    for name, items in (('pdd_rules.jsonl', rules), ('pdd_signs.jsonl', signs), ('pdd_admission.jsonl', admission)):
+    for name, items in outputs:
         lines = ''.join(json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n' for item in items)
         (ROOT / 'data' / name).write_text(lines, encoding='utf-8', newline='\n')
     print(f'Собрано {len(rules)} пунктов из {len({rule["chapter_number"] for rule in rules})} глав '
           f'и {len(signs)} записей о знаках и разметке (Приложения 1 и 2), '
-          f'{len(admission)} записей о допуске ТС и неисправностях.')
+          f'{len(admission)} записей о допуске ТС и неисправностях'
+          + (f", {manifest['kazakh']['rules']} пунктов на казахском." if 'kazakh' in manifest else '.'))
 
 
 if __name__ == '__main__':

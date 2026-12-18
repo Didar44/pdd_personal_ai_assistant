@@ -1,7 +1,7 @@
 """Нормализация запроса, извлечение пунктов и локальный (без LLM) ответ по найденному фрагменту."""
 import re
 
-from pdd import RULE_NUMBER, THESAURUS, terms
+from pdd import RULE_NUMBER, THESAURUS, is_kazakh, terms
 
 # ДТП описывают не только словами «ДТП» и «авария»: «сбил человека», «врезался», «наехал на пешехода».
 CRASH_QUERY = re.compile(r'\b(?:дтп|авар(?:и|ии|ию|ия|ией)|аври[яию]|дорожно[ -]транспортн\w* происшеств\w*|'
@@ -70,6 +70,9 @@ def off_topic(corpus, question):
     Used only by the local fallback, which otherwise answers anything with the nearest rule. On the 94 dev/holdout/
     signs questions the share of known words is at least 0.33; on off-topic requests it is 0-0.25.
     """
+    if is_kazakh(question) and getattr(corpus, 'kazakh', None) is not None:
+        # A Kazakh question is checked against the Kazakh text: no Kazakh word occurs in the Russian Rules.
+        corpus = corpus.kazakh
     vocabulary = getattr(corpus, 'vocabulary', None)
     if vocabulary is None:
         vocabulary = {term for chunk in corpus.chunks for term in terms(chunk['text'])}

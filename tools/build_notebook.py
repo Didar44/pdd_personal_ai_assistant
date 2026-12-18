@@ -65,6 +65,9 @@ print(f"Записей о знаках и разметке (Приложения
 print(f"Допуск ТС к эксплуатации: {sum(r['kind'] == 'tech' for r in admission)} пунктов, "
       f"перечень неисправностей: {sum(r['kind'] == 'fault' for r in admission)} записей, перечень спецслужб: "
       f"{sum(r['kind'] == 'service' for r in admission)}")
+if corpus.kazakh is not None:
+    print(f"Официальный казахский текст Правил: {len(corpus.kazakh.rules)} пунктов (те же номера), "
+          f"{len(corpus.kazakh.chunks)} фрагментов — отдельный индекс для вопросов на казахском")
 lengths = [len(rule['text']) for rule in main]
 print(f"Длина пункта: медиана {statistics.median(lengths):.0f}, максимум {max(lengths)} символов (п. 2 — определения)")
 print(f"Фрагментов после разбиения: {len(corpus.chunks)}, медиана {statistics.median(chunk_lengths):.0f} символов")
@@ -245,6 +248,29 @@ md("""
 code("""
 admission = load_jsonl('rag_admission.jsonl')
 print(pd.DataFrame({name: hits(corpus, admission) for name, corpus in systems.items()}).T.round(3).to_string())
+""")
+md("""
+**Вопросы на казахском.** В корпус добавлен официальный казахский текст Правил (тот же приказ, те же номера пунктов).
+Вопрос с буквами, которые есть только в казахском (ә, ғ, қ, ң, ө, ұ, ү, һ, і), ищется по казахскому тексту; остальные —
+как раньше. Наборы написаны до подключения текста: `rag_kazakh_dev.jsonl` (20 вопросов) — для выбора способа поиска,
+`rag_kazakh.jsonl` (30 вопросов) — тест, прогнан один раз. «До» — тот же поиск без казахского индекса: вопрос
+на казахском ищется эмбеддингами по русскому тексту. Токенизатор здесь уже понимает казахские буквы, поэтому
+лексическая строка «до» на тесте на один вопрос выше, чем на коде до изменений (Hit@5 0.233 против 0.200,
+`qa/runs/corpus-before-kazakh.json`). Строки с bge-m3 совпадают.
+""")
+code("""
+kazakh_sets = {'dev (20)': load_jsonl('rag_kazakh_dev.jsonl'), 'test (30)': load_jsonl('rag_kazakh.jsonl')}
+kazakh_systems = {'Лексический гибрид, до': Corpus(kazakh=False), 'Лексический гибрид, после': Corpus()}
+if embedder:
+    kazakh_systems['Гибрид + bge-m3, до'] = Corpus(embedder=embedder, kazakh=False)
+    kazakh_systems['Гибрид + bge-m3, после (итог)'] = Corpus(embedder=embedder)
+rows = {}
+for system, corpus in kazakh_systems.items():
+    for set_name, tests in kazakh_sets.items():
+        for metric, value in hits(corpus, tests).items():
+            if metric != 'Hit@3':
+                rows.setdefault(system, {})[f'{set_name} {metric}'] = value
+print(pd.DataFrame(rows).T.round(3).to_string())
 """)
 md("""
 На `fresh` настройки уже не подбирались, поэтому это самая честная оценка. 40 вопросов — это шаг 0.025 на вопрос:

@@ -4,5 +4,11 @@
   "sha256": "7e78a99f34f41322be62d2bbc4a69dbdf894b90499d42a552b986b8c1b11d185",
   "rules": 203,
   "signs_and_markings": 267,
-  "vehicle_admission": 64
+  "vehicle_admission": 64,
+  "kazakh": {
+    "source_url": "https://old.adilet.zan.kz/kaz/docs/V2300033003",
+    "snapshot_date": "2026-12-18",
+    "sha256": "f39a8e08b9d14f908f9ebbcf66bb4df13edcd3f1ca4acc06e168d64b854507fc",
+    "rules": 203
+  }
 }

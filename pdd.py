@@ -8,7 +8,10 @@ from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-WORD = re.compile(r'[а-яa-z0-9]+')
+# Kazakh letters are part of words: without them «қиылыс» would be cut to «иылыс». Russian text has none of them.
+KAZAKH_LETTERS = 'әғқңөұүһі'
+WORD = re.compile(rf'[а-я{KAZAKH_LETTERS}a-z0-9]+')
+KAZAKH = re.compile(rf'[{KAZAKH_LETTERS}]', re.I)
 STOP_WORDS = set('''или при это как где что кто для его она они когда если этот какой какие только нужно должен можно
 надо пдд так такой такое такая также тоже чем мне меня мой моя был была было быть есть ещё еще уже вот там тут
 по правилам правило правила ли же бы не нет да на за до от из под над про без вас вам ваш она оно они чтобы
@@ -102,6 +105,11 @@ def normalize_word(word, mode='lemma'):
     if mode in ('lemma', 'snowball') and _snowball():
         return _snowball().stemWord(word)
     return word[:5] if len(word) > 5 else word
+
+
+def is_kazakh(text):
+    """A question with letters that only Kazakh has («бағдаршам деген не?»). Kazakh typed without them is not caught."""
+    return bool(KAZAKH.search(text or ''))
 
 
 def best_mode():
@@ -225,8 +233,8 @@ class Corpus:
 
     def __init__(self, analyzer=None, chunking=True, expansion=True, method='hybrid', embedder=None,
                  k1=1.5, b=0.75, weights=(1.0, 1.0, 5.0), chunk_chars=300, appendices=True, appendix_weight=0.3,
-                 admission=True):
-        self.rules = load_jsonl('pdd_rules.jsonl')
+                 admission=True, kazakh=True, rules_file='pdd_rules.jsonl'):
+        self.rules = load_jsonl(rules_file)
         # Допуск ТС к эксплуатации и перечень неисправностей (тот же приказ № 534) ищутся как основной текст:
         # вопрос «можно ли ездить с лысой резиной» не о знаках, и эти записи не должны уступать пунктам Правил.
         if admission and (ROOT / 'data' / 'pdd_admission.jsonl').is_file():
@@ -264,6 +272,17 @@ class Corpus:
         self._build_char()
         self._vectors = None
         self.last_error = None
+        # The official Kazakh text of the Rules (same numbers): a question in Kazakh is searched there. Words are cut to
+        # 5-letter prefixes (pymorphy knows only Russian); the Russian thesaurus does not apply.
+        self.kazakh = None
+        if kazakh and rules_file == 'pdd_rules.jsonl' and (ROOT / 'data' / 'pdd_rules_kk.jsonl').is_file():
+            self.kazakh = Corpus('prefix', chunking, False, method, embedder, k1, b, weights, chunk_chars,
+                                 appendices=False, admission=False, kazakh=False, rules_file='pdd_rules_kk.jsonl')
+            # With embeddings, only they rank the Kazakh text: on the Kazakh dev set (data/rag_kazakh_dev.jsonl,
+            # qa/kazakh_variants.py) prefix-based lexical rankings added noise (Hit@1 0.70 hybrid vs 0.80 dense).
+            # Without embeddings the lexical rankings remain the fallback.
+            self.kazakh.dense_only_below = float('inf')
+            self.kazakh.dense_expand = False
 
     # --- BM25 ---------------------------------------------------------------------------------
     def _build_bm25(self):
@@ -374,6 +393,11 @@ class Corpus:
 
         dense_query — текст для эмбеддинга (вопрос как его ввёл пользователь); лексика ищет по question.
         """
+        if self.kazakh is not None and is_kazakh(question):
+            self.kazakh.last_error = self.last_error
+            found = self.kazakh.search_passages(question, limit, dense_query)
+            self.last_error = self.kazakh.last_error  # a dense failure must be visible on the main corpus too
+            return found
         query = expand(question) if self.expansion else question
         explicit = RULE_NUMBER.findall(question)
         about_signs = bool(SIGN_INTENT.search(question))

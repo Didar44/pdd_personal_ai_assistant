@@ -5,7 +5,7 @@ import re
 from typing import TypedDict
 
 from model import ModelClient, ModelUnavailable
-from pdd import find_numbered, terms
+from pdd import find_numbered, is_kazakh, terms
 from quizgen import GENERATED_TOPICS
 from rag import (EMERGENCY_SOURCE, FINE, FINE_NOTICE, RULE_NUMBER, TOPIC, VAGUE, crash_answer, extract_answer,
                  has_injuries, has_topic, injury_answer, is_crash, normalize, off_topic, retrieve)
@@ -43,7 +43,7 @@ WANTS_REVIEW = re.compile(r'\b(?:разбер\w*|қате\w*|талда\w*|mista
 # Скобки бывают обычные и полноширинные (gpt-oss пишет 【pdd-ru-81】), внутри встречаются пробелы, жирный шрифт
 # и невидимые символы нулевой ширины.
 CITATION = re.compile(r'[\[【][\s*_\u200b-\u200d\u2060\ufeff]*'
-                      r'(pdd[-‐-―−](?:ru[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?|'
+                      r'(pdd[-‐-―−](?:(?:ru|kk)[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?|'
                       r'(?:tech|fault)[-‐-―−]g?\d+|service[-‐-―−]list))'
                       r'[\s*_\u200b-\u200d\u2060\ufeff]*[\]】]')
 DASHES = re.compile(r'[‐-―−]')
@@ -421,7 +421,8 @@ class StudyAgent:
                 'Для вопроса о правилах система уже нашла пункты в базе (сообщение «Найденные пункты ПДД»). Отвечай по '
                 'ним и ставь ссылки в квадратных скобках с id найденной записи после утверждений: [pdd-ru-24], '
                 '[pdd-sign-2.5] для знака, [pdd-mark-1.1] для разметки, [pdd-tech-14] и [pdd-fault-19] для допуска '
-                'ТС к эксплуатации и перечня неисправностей. Знаки и разметка — это Приложения 1 и 2 к Правилам, '
+                'ТС к эксплуатации и перечня неисправностей, [pdd-kk-24] для официального казахского текста Правил '
+                '(те же номера пунктов). Знаки и разметка — это Приложения 1 и 2 к Правилам, '
                 'допуск ТС и неисправности утверждены тем же приказом. Если найденные пункты не подходят, вызови '
                 'search_rules с запросом словами Правил или get_rule по номеру. Сохраняй условия и исключения. Если '
                 'ответа в Правилах нет (например, о штрафах), прямо скажи об этом. Не '
@@ -459,6 +460,10 @@ class StudyAgent:
                 '«Как выглядит» у найденных знаков: назови знак с номером и ссылкой, только если описание совпадает '
                 'по форме, цвету и символу. Если совпадения нет или описание неполное, скажи, что знак не удалось '
                 'опознать уверенно, и не выдумывай название.')})
+        if is_kazakh(state['question']):
+            # Passages are often Russian, and then the model answered a Kazakh question in Russian.
+            messages.append({'role': 'system', 'content': 'Пользователь пишет на казахском языке. Ответь только на '
+                             'казахском языке, даже если найденные пункты на русском; ссылки [id] ставь как обычно.'})
         messages.append({'role': 'user', 'content': state['question']})
         if state.get('hint'):
             messages.append({'role': 'system', 'content': state['hint']})

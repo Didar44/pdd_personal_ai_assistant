@@ -412,6 +412,44 @@ class StudyAgentTest(unittest.TestCase):
         # Пункт перечня «3.1 - 3.3, … - на маршрутные…» — не описание знака 3.1.
         self.assertNotIn('маршрутные', entries['pdd-sign-3.1']['text'])
 
+    def test_kazakh_text_has_the_russian_rule_numbers(self):
+        from collect import extract_rules, extract_rules_kk
+        source = Path(__file__).parent / 'data' / 'source'
+        russian = extract_rules((source / 'adilet-534-ru.html').read_text(encoding='utf-8'), '2026-12-12')
+        kazakh = extract_rules_kk((source / 'adilet-534-kk.html').read_text(encoding='utf-8'), '2026-12-18', russian)
+        self.assertEqual([rule['rule_number'] for rule in kazakh], [rule['rule_number'] for rule in russian])
+        rules = {rule['id']: rule for rule in kazakh}
+        # In the Kazakh source the sub-items of п. 73 are typed «1.» instead of «1)»: they stay in п. 73.
+        self.assertIn('1) көлік құралдарына – сағатына 60 километрден', rules['pdd-kk-73']['text'])
+        self.assertEqual(rules['pdd-kk-73']['label'], '73-тармақ')
+        self.assertFalse(any('Ескерту.' in rule['text'] for rule in kazakh))
+
+    def test_kazakh_question_searches_the_kazakh_text_only(self):
+        from pdd import is_kazakh, terms
+        from rag import off_topic
+        self.assertEqual(terms('Қиылыста кімге', 'prefix'), ['қиылы', 'кімге'])  # «қ» is part of the word
+        self.assertTrue(is_kazakh('бағдаршам деген не'))
+        self.assertFalse(is_kazakh('что такое светофор'))
+        self.assertTrue(all(rule['id'].startswith('pdd-kk-') for rule in self.corpus.search('бағдаршам деген не')))
+        self.assertFalse(any(rule['id'].startswith('pdd-kk-') for rule in self.corpus.search('что такое обгон')))
+        # The fallback used to call every Kazakh question off-topic: no Kazakh word occurs in the Russian text.
+        self.assertFalse(off_topic(self.corpus, 'мопед жүргізуге неше жастан рұқсат етіледі?'))
+        self.assertTrue(off_topic(self.corpus, 'алматыда ауа райы қандай?'))
+
+    def test_kazakh_question_gets_a_kazakh_answer_with_kazakh_citations(self):
+        model = Mock(chat_model='simulation')
+        model.agent_message.side_effect = [{'content': 'Бағдаршам жол жүрісін реттейді [pdd-kk-23].'},
+                                           {'content': 'Светофор регулирует движение [pdd-ru-23].'}]
+        agent = self.agent(model)
+        result = agent.run('бағдаршам деген не', [], {})
+        self.assertIn('(23-тармақ)', result['text'])
+        self.assertEqual(result['sources'][0]['id'], 'pdd-kk-23')
+        messages = model.agent_message.call_args_list[0][0][0]
+        self.assertTrue(any('Ответь только на казахском' in m['content'] for m in messages if m['role'] == 'system'))
+        agent.run('что такое светофор', [], {})
+        messages = model.agent_message.call_args_list[1][0][0]
+        self.assertFalse(any('казахском' in m['content'] for m in messages if m['role'] == 'system'))
+
     def test_vehicle_admission_and_faults_are_parsed_searchable_and_cited(self):
         from collect import extract_admission
         html = (Path(__file__).parent / 'data' / 'source' / 'adilet-534-ru.html').read_text(encoding='utf-8')
