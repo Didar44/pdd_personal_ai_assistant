@@ -20,6 +20,8 @@ SIGN_INTENT = re.compile(r'\b(?:знак(?:и|а|ов|ом|у|ами|ах)?\b(?!
                          r'треугольн\w*|круг\w*|ромб\w*|квадрат\w*|прямоугольн\w*|восьмиуголь\w*|кайм\w*|'
                          r'надпис\w*|стрелк\w*|кирпич\w*|stop|стоп(?![-\w]))', re.I)
 SUBITEM = re.compile(r'^\d+(?:-\d+)?\)\s')
+# Записи Приложений 1–2: без слов о знаках они уступают пунктам Правил (вес appendix_weight).
+APPENDIX_KINDS = ('sign', 'mark', 'sign-note', 'mark-note')
 # «пункт 24», «п. 168-1». A dotted number («пункт 10.2») is Russian-style numbering, not a rule of this corpus.
 RULE_NUMBER = re.compile(r'\b(?:пункт[а-я]*|п\.)\s*(\d+(?:-\d+)?)(?![.,]?\d)', re.I)
 DEFINITION = re.compile(r'^(\d+(?:-\d+)?)\)\s*(.+?)\s+[-–—]\s+')
@@ -46,6 +48,15 @@ THESAURUS = {
     'авария': 'дорожно-транспортное происшествие', 'аварию': 'дорожно-транспортное происшествие',
     'пристегиваться': 'ремень безопасности пристегнутый',
     'рельсы': 'железнодорожные пути переезд', 'путях': 'железнодорожные пути переезд',
+    # Допуск ТС и перечень неисправностей: разговорные слова → термины документа (добавлены вместе с ним).
+    'дворники': 'стеклоочистители', 'дворников': 'стеклоочистители', 'лобовое': 'ветровое стекло',
+    'лобовом': 'ветровое стекло', 'лобового': 'ветровое стекло', 'техосмотр': 'обязательный технический осмотр',
+    'техосмотра': 'обязательный технический осмотр', 'учет': 'зарегистрированы регистрационные',
+    'страховка': 'обязательное страхование ответственности', 'страховки': 'обязательное страхование ответственности',
+    'огпо': 'обязательное страхование ответственности', 'резина': 'шины', 'резину': 'шины', 'резиной': 'шины',
+    'лысая': 'остаточная высота рисунка протектора', 'лысой': 'остаточная высота рисунка протектора',
+    'глушитель': 'система выпуска отработавших газов', 'мигалку': 'проблесковый маячок',
+    'сирена': 'специальные звуковые сигналы', 'сирену': 'специальные звуковые сигналы',
     # Знаки по виду и в просторечии (описание фото от модели зрения тоже попадает сюда).
     'кирпич': 'въезд запрещен', 'кирпичом': 'въезд запрещен', 'stop': 'движение без остановки запрещено стоп-линия', 'восьмиугольник': 'движение без остановки запрещено',
     'восьмиугольный': 'движение без остановки запрещено', 'восьмиугольная': 'движение без остановки запрещено',
@@ -213,14 +224,19 @@ class Corpus:
     dense_expand = True
 
     def __init__(self, analyzer=None, chunking=True, expansion=True, method='hybrid', embedder=None,
-                 k1=1.5, b=0.75, weights=(1.0, 1.0, 5.0), chunk_chars=300, appendices=True, appendix_weight=0.3):
+                 k1=1.5, b=0.75, weights=(1.0, 1.0, 5.0), chunk_chars=300, appendices=True, appendix_weight=0.3,
+                 admission=True):
         self.rules = load_jsonl('pdd_rules.jsonl')
+        # Допуск ТС к эксплуатации и перечень неисправностей (тот же приказ № 534) ищутся как основной текст:
+        # вопрос «можно ли ездить с лысой резиной» не о знаках, и эти записи не должны уступать пунктам Правил.
+        if admission and (ROOT / 'data' / 'pdd_admission.jsonl').is_file():
+            self.rules += load_jsonl('pdd_admission.jsonl')
         # Лексический индекс только по основному тексту: для вопросов не о знаках статистики BM25 и TF-IDF
         # остаются такими же, как без приложений. Фрагменты основного текста идут первыми, номера совпадают.
         self.main = None
         if appendices and (ROOT / 'data' / 'pdd_signs.jsonl').is_file():
             self.main = Corpus(analyzer, chunking, expansion, method, None, k1, b, weights, chunk_chars,
-                               appendices=False)
+                               appendices=False, admission=admission)
             self.rules += load_signs()
         self.by_id = {rule['id']: rule for rule in self.rules}
         self.appendix_weight = appendix_weight
@@ -388,8 +404,8 @@ class Corpus:
         order = rankings[0] if len(rankings) == 1 else rrf(rankings, weights=weights)
         if self.main is not None and not about_signs:
             # Без слов о знаках и разметке записи приложений уступают пунктам Правил (вес подобран на dev).
-            score = {index: 1 / (61 + rank) * (self.appendix_weight if 'kind' in self.by_id[self.chunks[index]['rule_id']]
-                                               else 1.0) for rank, index in enumerate(order)}
+            score = {index: 1 / (61 + rank) * (self.appendix_weight if self.by_id[self.chunks[index]['rule_id']].get('kind')
+                                               in APPENDIX_KINDS else 1.0) for rank, index in enumerate(order)}
             order = sorted(order, key=score.get, reverse=True)
         definitions = self.definition_chunks(question)
         if definitions:

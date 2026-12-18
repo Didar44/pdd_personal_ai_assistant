@@ -43,7 +43,8 @@ WANTS_REVIEW = re.compile(r'\b(?:разбер\w*|қате\w*|талда\w*|mista
 # Скобки бывают обычные и полноширинные (gpt-oss пишет 【pdd-ru-81】), внутри встречаются пробелы, жирный шрифт
 # и невидимые символы нулевой ширины.
 CITATION = re.compile(r'[\[【][\s*_\u200b-\u200d\u2060\ufeff]*'
-                      r'(pdd[-‐-―−](?:ru[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?))'
+                      r'(pdd[-‐-―−](?:ru[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?|'
+                      r'(?:tech|fault)[-‐-―−]g?\d+|service[-‐-―−]list))'
                       r'[\s*_\u200b-\u200d\u2060\ufeff]*[\]】]')
 DASHES = re.compile(r'[‐-―−]')
 # Вопросы тренажёра, сгенерированные моделью, получают id вида «gen-0123456789ab» (quizgen.generate);
@@ -198,7 +199,12 @@ class StudyAgent:
 
     def recommend(self, topic, profile):
         requested = set(terms(topic))
-        topic_matches = {name for name in self.topics if requested.intersection(terms(name))}
+        # Prefix stems overlap («свето» is in «Светофоры» and «Световые приборы и сигналы»): keep only the topics that
+        # match best — most shared words, then the largest share of the topic's own words.
+        overlap = {name: (len(requested & set(terms(name))), len(requested & set(terms(name))) / len(set(terms(name))))
+                   for name in self.topics if requested & set(terms(name))}
+        best = max(overlap.values(), default=None)
+        topic_matches = {name for name, score in overlap.items() if score == best}
         if topic.strip() and not topic_matches:
             return None
         topics, mistakes, answered = profile['topics'], set(profile['mistakes']), set(profile['answered'])
@@ -414,8 +420,9 @@ class StudyAgent:
                 'Правилам, подобрать задание, разобрать ошибки. '
                 'Для вопроса о правилах система уже нашла пункты в базе (сообщение «Найденные пункты ПДД»). Отвечай по '
                 'ним и ставь ссылки в квадратных скобках с id найденной записи после утверждений: [pdd-ru-24], '
-                '[pdd-sign-2.5] для знака, [pdd-mark-1.1] для разметки. Знаки и разметка — это Приложения 1 и 2 '
-                'к Правилам. Если найденные пункты не подходят, вызови '
+                '[pdd-sign-2.5] для знака, [pdd-mark-1.1] для разметки, [pdd-tech-14] и [pdd-fault-19] для допуска '
+                'ТС к эксплуатации и перечня неисправностей. Знаки и разметка — это Приложения 1 и 2 к Правилам, '
+                'допуск ТС и неисправности утверждены тем же приказом. Если найденные пункты не подходят, вызови '
                 'search_rules с запросом словами Правил или get_rule по номеру. Сохраняй условия и исключения. Если '
                 'ответа в Правилах нет (например, о штрафах), прямо скажи об этом. Не '
                 'добавляй сведений, которых нет в найденных пунктах: штрафов, статей законов, номеров подпунктов. '

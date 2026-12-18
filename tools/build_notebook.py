@@ -52,15 +52,19 @@ md("""
 code("""
 import json, statistics
 import pandas as pd
-from pdd import Corpus, load_jsonl
+from pdd import APPENDIX_KINDS, Corpus, load_jsonl
 
 corpus = Corpus()
 chunk_lengths = [len(chunk['text']) for chunk in corpus.chunks]
 main = [r for r in corpus.rules if 'kind' not in r]
-signs = [r for r in corpus.rules if 'kind' in r]
+signs = [r for r in corpus.rules if r.get('kind') in APPENDIX_KINDS]
+admission = [r for r in corpus.rules if r.get('kind') in ('tech', 'fault', 'service')]
 print(f"Пунктов основного текста: {len(main)}, глав: {len({r['chapter_number'] for r in main})}")
 print(f"Записей о знаках и разметке (Приложения 1–2): {len(signs)}, "
       f"из них с описанием внешнего вида: {sum('appearance' in r for r in signs)}")
+print(f"Допуск ТС к эксплуатации: {sum(r['kind'] == 'tech' for r in admission)} пунктов, "
+      f"перечень неисправностей: {sum(r['kind'] == 'fault' for r in admission)} записей, перечень спецслужб: "
+      f"{sum(r['kind'] == 'service' for r in admission)}")
 lengths = [len(rule['text']) for rule in main]
 print(f"Длина пункта: медиана {statistics.median(lengths):.0f}, максимум {max(lengths)} символов (п. 2 — определения)")
 print(f"Фрагментов после разбиения: {len(corpus.chunks)}, медиана {statistics.median(chunk_lengths):.0f} символов")
@@ -230,6 +234,17 @@ else:
     print('Ollama не запущен: строка с bge-m3 пропущена (запустите `ollama serve` и `ollama pull bge-m3`).')
 fresh_table = pd.DataFrame({name: hits(corpus, fresh) for name, corpus in systems.items()}).T.round(3)
 print(fresh_table.to_string())
+""")
+md("""
+**Допуск ТС и перечень неисправностей.** В корпус добавлены «Основные положения по допуску транспортных средств к
+эксплуатации» и «Перечень неисправностей» (утверждены тем же приказом, что и Правила). 16 вопросов
+`data/rag_admission.jsonl` написаны до подключения документа; до него Hit@5 был 0 — нужных записей не было.
+После первого замера тезаурус дополнен разговорными словами («дворники», «резина», «техосмотр»), поэтому числа
+ниже — не слепая оценка.
+""")
+code("""
+admission = load_jsonl('rag_admission.jsonl')
+print(pd.DataFrame({name: hits(corpus, admission) for name, corpus in systems.items()}).T.round(3).to_string())
 """)
 md("""
 На `fresh` настройки уже не подбирались, поэтому это самая честная оценка. 40 вопросов — это шаг 0.025 на вопрос:

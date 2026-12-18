@@ -165,6 +165,102 @@ def extract_appendices(html, snapshot_date):
     return entries
 
 
+# --- Основные положения по допуску ТС, перечень неисправностей и перечень спецслужб -----------------
+# Три документа, утверждённые тем же приказом № 534, идут в том же HTML после Приложения 3.
+# (вид, заголовок h3, с чего начинается заголовок, подпись для ссылки, название документа для поля chapter)
+ADMISSION = (('tech', 'Основные положения по допуску', 'осн. положения о допуске ТС, п.',
+              'Основные положения по допуску транспортных средств к эксплуатации'),
+             ('fault', 'ПЕРЕЧЕНЬ неисправностей', 'перечень неисправностей, п.',
+              'Перечень неисправностей, при которых запрещается эксплуатация транспортных средств'),
+             ('service', 'Перечень оперативных и специальных служб', 'перечень спецслужб',
+              'Перечень служб, транспорт которых оборудуется спецсигналами (мигалкой и сиреной)'))
+
+
+def braking_table(cells):
+    """Ячейки таблицы норм торможения → строки «Грузовые автомобили, категория N1 N2, N3: тормозной путь не более
+    18,3 м, установившееся замедление не менее 5,0 м/с2». Строка кончается парой чисел; название без пары чисел
+    относится к следующим строкам («М2, М3» — продолжение пассажирских автомобилей)."""
+    number = re.compile(r'\d+,\d+')
+    rows, name, pending = [], '', []
+    for cell in cells[4:]:  # первые четыре ячейки — заголовки столбцов
+        pending.append(cell)
+        if len(pending) >= 2 and number.fullmatch(pending[-1]) and number.fullmatch(pending[-2]):
+            *labels, distance, deceleration = pending
+            if len(labels) == 2:
+                name = labels[0]
+            category = labels[-1] if labels else ''
+            rows.append(f'{name}, категория {category}: тормозной путь не более {distance} м, '
+                        f'установившееся замедление не менее {deceleration} м/с2')
+            pending = []
+    if not rows or pending:
+        raise ValueError(f'Не удалось разобрать таблицу норм торможения: {cells}')
+    return '\n'.join(rows)
+
+
+def extract_admission(html, snapshot_date):
+    """Записи о допуске ТС к эксплуатации: pdd-tech-N, pdd-fault-N (вступление главы — pdd-fault-gN) и
+    pdd-service-list. Нумерованный абзац начинает запись; подпункты «1)» и абзацы без номера дописываются к ней."""
+    start = html.find('Основные положения по допуску транспортных средств к эксплуатации</h3>')
+    start = html.rfind('<h3', 0, start)
+    end = html.find('Если Вы обнаружили на странице ошибку', start)
+    if start < 0 or end < 0:
+        raise ValueError('В документе не найдены «Основные положения по допуску транспортных средств к эксплуатации».')
+    entries, document, chapter, current = [], None, None, None
+    for tag, attributes, body in re.findall(r'<(h3|p)\b([^>]*)>(.*?)</\1>', html[start:end], re.I | re.S):
+        if re.search(r'''\bclass=["'][^"']*\bnote\b''', attributes, re.I):
+            continue
+        text = plain_text(body)
+        if not text or text.startswith(('Сноска.', 'Утвержден приказом', 'Приложение к Основным')):
+            continue
+        anchor = re.search(r'''\bid=["']([^"']+)["']''', attributes)
+        url = f'{SOURCE_URL}#{anchor[1]}' if anchor else SOURCE_URL
+        if tag.lower() == 'h3':
+            found = next((item for item in ADMISSION if text.startswith(item[1])), None)
+            heading = re.fullmatch(r'Глава\s+(\d+)\.\s+(.+)', text)
+            if found:
+                document, chapter, current = found, None, None
+                if found[0] == 'service':
+                    current = {'id': 'pdd-service-list', 'kind': 'service', 'chapter_number': 0, 'chapter': found[3],
+                               'rule_number': 'перечень', 'numbers': [], 'label': found[2], 'name': '',
+                               'language': 'ru', 'text': '', 'source_url': url, 'snapshot_date': snapshot_date}
+                    entries.append(current)
+            elif heading and document:
+                chapter, current = (int(heading[1]), heading[2]), None
+            continue
+        if not document:
+            continue
+        kind, label, title = document[0], document[2], document[3]
+        numbered = re.fullmatch(r'(\d+)\.\s+(.+)', text)
+        if kind == 'service':
+            current['text'] = f"{current['text']}\n{text}" if current['text'] else text
+        elif numbered:
+            number = numbered[1]
+            current = {'id': f'pdd-{kind}-{number}', 'kind': kind, 'chapter_number': chapter[0] if chapter else 0,
+                       'chapter': f'{title}. Глава {chapter[0]}. {chapter[1]}' if chapter else title,
+                       'rule_number': number, 'numbers': [], 'label': f'{label} {number}', 'name': '',
+                       'language': 'ru', 'text': numbered[2], 'source_url': url, 'snapshot_date': snapshot_date}
+            entries.append(current)
+        elif current is None and kind == 'fault' and chapter:
+            # Вступление главы до первого пункта: в главе 1 это нормы тормозного пути с таблицей.
+            current = {'id': f'pdd-fault-g{chapter[0]}', 'kind': kind, 'chapter_number': chapter[0],
+                       'chapter': f'{title}. Глава {chapter[0]}. {chapter[1]}', 'rule_number': f'гл. {chapter[0]}',
+                       'numbers': [], 'label': f'перечень неисправностей, гл. {chapter[0]}', 'name': '',
+                       'language': 'ru', 'text': text, 'source_url': url, 'snapshot_date': snapshot_date}
+            entries.append(current)
+        elif current is not None and (text == 'Таблица' or current.get('_cells') is not None):
+            # Таблица тормозного пути: каждая ячейка — отдельный абзац (4 заголовка, затем строки).
+            current['_cells'] = [] if text == 'Таблица' else current['_cells'] + [text]
+        elif current is not None:
+            current['text'] += '\n' + text
+    for entry in entries:
+        if entry.get('_cells') is not None:
+            entry['text'] += '\n' + braking_table(entry.pop('_cells'))
+    ids = [entry['id'] for entry in entries]
+    if len(entries) < 50 or len(ids) != len(set(ids)):
+        raise ValueError('Пунктов о допуске ТС слишком мало или номера повторяются. Проверьте HTML.')
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description='Собрать корпус ПДД из HTML-снимка «Әділет».')
     parser.add_argument('source_file', type=Path, nargs='?')
@@ -179,16 +275,21 @@ def main():
     if args.source_file:
         SOURCE_DIR.mkdir(parents=True, exist_ok=True)
         SNAPSHOT.write_bytes(original)
-    manifest = {'source_url': SOURCE_URL, 'snapshot_date': snapshot_date,
-                'sha256': hashlib.sha256(original).hexdigest(), 'rules': len(rules)}
+    # sha256 describes the snapshot as downloaded: a rebuild from the saved file keeps it (git may normalise line ends).
+    sha256 = (hashlib.sha256(original).hexdigest() if args.source_file else
+              json.loads(MANIFEST.read_text(encoding='utf-8'))['sha256'])
+    manifest = {'source_url': SOURCE_URL, 'snapshot_date': snapshot_date, 'sha256': sha256, 'rules': len(rules)}
     signs = extract_appendices(original.decode('utf-8-sig'), snapshot_date)
     manifest['signs_and_markings'] = len(signs)
+    admission = extract_admission(original.decode('utf-8-sig'), snapshot_date)
+    manifest['vehicle_admission'] = len(admission)
     MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
-    for name, items in (('pdd_rules.jsonl', rules), ('pdd_signs.jsonl', signs)):
+    for name, items in (('pdd_rules.jsonl', rules), ('pdd_signs.jsonl', signs), ('pdd_admission.jsonl', admission)):
         lines = ''.join(json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n' for item in items)
         (ROOT / 'data' / name).write_text(lines, encoding='utf-8', newline='\n')
     print(f'Собрано {len(rules)} пунктов из {len({rule["chapter_number"] for rule in rules})} глав '
-          f'и {len(signs)} записей о знаках и разметке (Приложения 1 и 2).')
+          f'и {len(signs)} записей о знаках и разметке (Приложения 1 и 2), '
+          f'{len(admission)} записей о допуске ТС и неисправностях.')
 
 
 if __name__ == '__main__':

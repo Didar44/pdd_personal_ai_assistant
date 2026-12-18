@@ -6,7 +6,7 @@ import os
 import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import urlsplit
 
 from model import IMAGE_TYPES, Embedder, ModelClient, ModelUnavailable
@@ -60,7 +60,29 @@ class LocalHTTPServer(ThreadingHTTPServer):
 def make_corpus(model):
     # Плотный поиск включается при заданном LLM_EMBED_MODEL; векторы корпуса берутся из кеша data/embeddings.
     embedder = Embedder(model, timeout=10) if model.embedding_model else None
+    if embedder:
+        warm_up(model)
     return Corpus(embedder=embedder)
+
+
+def warm_up(model):
+    """Loads a local embedding model in the background, so the first question does not hit the 10 s timeout.
+
+    A cold Ollama load takes longer than that, and the first search would silently fall back to lexical.
+    Only for a local server: a cloud provider gains nothing and would spend a request of the user's limit.
+    """
+    if urlsplit(model.embed_url).hostname not in {'localhost', '127.0.0.1', '::1'}:
+        return None
+
+    def run():
+        try:
+            model.embed(['прогрев'], model.embedding_model, timeout=300)
+        except Exception as error:  # noqa: BLE001 — a failed warm-up must never stop the server
+            logging.getLogger('pdd.search').warning('Прогрев эмбеддингов не удался: %r', error)
+
+    thread = Thread(target=run, name='embed-warm-up', daemon=True)
+    thread.start()
+    return thread
 
 
 def build_server(host='127.0.0.1', port=None):
