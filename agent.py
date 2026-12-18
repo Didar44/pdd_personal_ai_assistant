@@ -49,6 +49,18 @@ CITATION = re.compile(r'[\[【][\s*_\u200b-\u200d\u2060\ufeff]*'
                       r'(?:kk[-‐-―−])?(?:tech|fault)[-‐-―−]g?\d+|(?:kk[-‐-―−])?service[-‐-―−]list))'
                       r'[\s*_\u200b-\u200d\u2060\ufeff]*[\]】]')
 DASHES = re.compile(r'[‐-―−]')
+# Several citations in one pair of brackets: «[pdd-ru-78, pdd-ru-80]». CITATION knows only one id per bracket, so
+# such a group reached the student as raw markup; split_citations turns it into «[pdd-ru-78] [pdd-ru-80]».
+GROUPED = re.compile(r'[\[【]([^\[\]【】\n]{1,300})[\]】]')
+
+
+def split_citations(text):
+    def split(match):
+        parts = [part.strip(' \t*_\u200b\u200c\u200d\u2060\ufeff') for part in re.split(r'[,;]', match[1])]
+        if len(parts) < 2 or not all(re.match(r'pdd[-‐-―−]', part, re.I) for part in parts):
+            return match[0]
+        return ' '.join(f'[{part}]' for part in parts)
+    return GROUPED.sub(split, text)
 # A number with a unit in an answer: «50 км/ч», «100 м», «16 лет», «3,5 т», Kazakh «60 км/сағ», «16 жастан».
 MEASURE = re.compile(r'(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:-\s*)?(?:км/ч\w*|км/сағ\w*|км\b|километр\w*|метр\w*|м\b|'
                      r'см\b|мм\b|кг\b|килограмм\w*|тонн\w*|т\b|лет\b|года?\b|жас\w*|час\w*|сағат\w*|минут\w*|'
@@ -626,7 +638,7 @@ class StudyAgent:
             text = message.get('content')
             if not isinstance(text, str) or not text.strip():
                 return None
-            text = CITATION.sub(lambda match: f"[{DASHES.sub('-', match[1])}]", text)
+            text = CITATION.sub(lambda match: f"[{DASHES.sub('-', match[1])}]", split_citations(text))
             citations = list(dict.fromkeys(CITATION.findall(text)))
             verified = [key for key in citations if key in sources]
             if len(verified) < len(citations):

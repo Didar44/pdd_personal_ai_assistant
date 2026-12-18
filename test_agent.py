@@ -426,6 +426,11 @@ class StudyAgentTest(unittest.TestCase):
         text = 'а [pdd\u2011ru\u20112]. б [ pdd-ru-9 ] в [**pdd-ru-12-3**] г 【pdd-ru-81】 д [\u200bpdd-ru-145]'
         text = CITATION.sub(lambda match: f"[{DASHES.sub('-', match[1])}]", text)
         self.assertEqual(CITATION.findall(text), ['pdd-ru-2', 'pdd-ru-9', 'pdd-ru-12-3', 'pdd-ru-81', 'pdd-ru-145'])
+        # Several ids in one pair of brackets (found by the final check: «[pdd-ru-78, pdd-ru-80]» reached the student).
+        from agent import split_citations
+        text = split_citations('а [pdd-ru-78, pdd-ru-80] б 【pdd-ru-2; **pdd-sign-2.5**】 в [см. выше, ниже]')
+        self.assertEqual(text, 'а [pdd-ru-78] [pdd-ru-80] б [pdd-ru-2] [pdd-sign-2.5] в [см. выше, ниже]')
+        self.assertEqual(CITATION.findall(text), ['pdd-ru-78', 'pdd-ru-80', 'pdd-ru-2', 'pdd-sign-2.5'])
 
     def test_appendix_signs_and_markings_are_parsed(self):
         from collect import extract_appendices
