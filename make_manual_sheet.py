@@ -24,9 +24,9 @@ BASELINE_PROMPT = ('Ты репетитор по ПДД Республики К�
                    'Правил, укажи его в виде «п. N».')
 
 
-def score():
+def score(sheet=SHEET):
     key = json.loads(KEY.read_text(encoding='utf-8'))
-    with SHEET.open(encoding='utf-8-sig', newline='') as file:
+    with Path(sheet).open(encoding='utf-8-sig', newline='') as file:
         rows = list(csv.DictReader(file))
     totals = {name: [] for name in SYSTEMS}
     for row in rows:
@@ -114,5 +114,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--local', action='store_true')
     parser.add_argument('--score', action='store_true', help='Посчитать итог по заполненному листу.')
+    parser.add_argument('--sheet', default=SHEET, help='Файл с оценками (id, system, score), по умолчанию лист людей.')
     arguments = parser.parse_args()
-    score() if arguments.score else generate(arguments.local)
+    score(arguments.sheet) if arguments.score else generate(arguments.local)
