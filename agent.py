@@ -2,10 +2,12 @@
 import json
 import logging
 import re
+from collections import Counter
+from functools import lru_cache
 from typing import TypedDict
 
 from model import ModelClient, ModelUnavailable
-from pdd import find_numbered, is_kazakh, terms
+from pdd import KAZAKH, WORD, _morph, find_numbered, is_kazakh, terms
 from quizgen import GENERATED_TOPICS
 from rag import (EMERGENCY_SOURCE, FINE, FINE_NOTICE, RULE_NUMBER, TOPIC, VAGUE, crash_answer, extract_answer,
                  has_injuries, has_topic, injury_answer, is_crash, normalize, off_topic, retrieve)
@@ -43,10 +45,34 @@ WANTS_REVIEW = re.compile(r'\b(?:разбер\w*|қате\w*|талда\w*|mista
 # Скобки бывают обычные и полноширинные (gpt-oss пишет 【pdd-ru-81】), внутри встречаются пробелы, жирный шрифт
 # и невидимые символы нулевой ширины.
 CITATION = re.compile(r'[\[【][\s*_\u200b-\u200d\u2060\ufeff]*'
-                      r'(pdd[-‐-―−](?:(?:ru|kk)[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?|'
-                      r'(?:tech|fault)[-‐-―−]g?\d+|service[-‐-―−]list))'
+                      r'(pdd[-‐-―−](?:(?:ru|kk)[-‐-―−]\d+(?:[-‐-―−]\d+)?|(?:kk[-‐-―−])?(?:sign|mark)[-‐-―−]\d+(?:\.\d+)*[а-я]?|'
+                      r'(?:kk[-‐-―−])?(?:tech|fault)[-‐-―−]g?\d+|(?:kk[-‐-―−])?service[-‐-―−]list))'
                       r'[\s*_\u200b-\u200d\u2060\ufeff]*[\]】]')
 DASHES = re.compile(r'[‐-―−]')
+# A number with a unit in an answer: «50 км/ч», «100 м», «16 лет», «3,5 т», Kazakh «60 км/сағ», «16 жастан».
+MEASURE = re.compile(r'(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:-\s*)?(?:км/ч\w*|км/сағ\w*|км\b|километр\w*|метр\w*|м\b|'
+                     r'см\b|мм\b|кг\b|килограмм\w*|тонн\w*|т\b|лет\b|года?\b|жас\w*|час\w*|сағат\w*|минут\w*|'
+                     r'мин\b|секунд\w*|сек\b|сут\w*)', re.I)
+NUMBER = re.compile(r'(?<![\d.,])\d+(?:[.,]\d+)?')
+# The Rules mostly spell numbers out: «ближе ста метров», «трех тысяч пятьсот килограмм», «жүз елу метр».
+NUMERALS = dict(zip('один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать '
+                    'четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать двадцать тридцать '
+                    'сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто сто двести триста четыреста пятьсот '
+                    'шестьсот семьсот восемьсот девятьсот тысяча'.split(),
+                    [*range(1, 21), *range(30, 100, 10), *range(100, 1000, 100), 1000]))
+NUMERALS.update(zip('бір екі үш төрт бес алты жеті сегіз тоғыз он жиырма отыз қырық елу алпыс жетпіс сексен тоқсан '
+                    'жүз мың'.split(), [*range(1, 11), *range(20, 100, 10), 100, 1000]))
+NUMERALS['полтора'] = 1.5
+MULTIPLIERS = {'жүз': 100, 'тысяча': 1000, 'мың': 1000}
+# The question asks for a quantity: speed, distance, age, time.
+QUANTITY = re.compile(r'\b(?:скольк\w*|какой скорост\w*|какая скорост\w*|с какой скорост\w*|как\w* максимальн\w*|'
+                      r'как\w* минимальн\w*|максимальн\w* скорост\w*|на каком расстояни\w*|как\w* расстояни\w*|'
+                      r'как\w* дистанци\w*|с какого возраст\w*|с каких лет|неше|қанша|қандай жылдамдық\w*|'
+                      r'жылдамдығ\w*|жылдамдықпен)', re.I)
+# Words of the quantity itself: they match every speed line and say nothing about which line answers the question.
+QUANTITY_WORDS = 'скорость расстояние дистанция возраст максимальный минимальный превышать более менее движение ' \
+                 'транспортный средство разрешаться'
+KAZAKH_QUANTITY_WORDS = 'жылдамдық жылдамдықпен қашықтық жастан артық аспайтын кемінде қозғалыс көлік құралдары'
 # Вопросы тренажёра, сгенерированные моделью, получают id вида «gen-0123456789ab» (quizgen.generate);
 # у StudyAgent нет доступа к их тексту, но прогресс/ошибки по ним всё равно должны засчитываться.
 GENERATED_ID = re.compile(r'^gen-[0-9a-f]{12}$')
@@ -90,6 +116,7 @@ class Turn(TypedDict, total=False):
     attempts: int     # self-check retries made
     hint: str         # self-check instruction for the retry
     previous: dict    # answer before the retry, kept if the retry fails
+    checks: list      # number check problems of the last model answer
 
 
 def cite(rule):
@@ -105,6 +132,101 @@ def compact(rule):
     if rule.get('label'):
         item.update(label=rule['label'], name=rule.get('name', ''))
     return item
+
+
+@lru_cache(maxsize=1)
+def numeral_stems():
+    """The genitive stems of Russian numerals, as in compounds: «шестнадцати» (-летний), «пяти», «ста»."""
+    stems = {}
+    for word, value in NUMERALS.items():
+        parsed = _morph().parse(word)[0] if _morph() else None
+        form = parsed.inflect({'gent'}) if parsed else None
+        if form and not KAZAKH.search(word):
+            stems[form.word.replace('ё', 'е')] = value
+    return stems
+
+
+def spelled_numbers(text):
+    """Numbers written as words: «трех тысяч пятьсот» → 3500, «он бес» → 15."""
+    morph, found, total, current = _morph(), set(), 0, 0
+    for word in [*WORD.findall((text or '').lower().replace('ё', 'е')), '']:
+        lemma = word if word in NUMERALS or not morph or not word else morph.parse(word)[0].normal_form
+        value = NUMERALS.get(lemma)
+        if value is None and morph and lemma.endswith(('летний', 'летие')):
+            # «шестнадцатилетнего возраста» → 16.
+            value = numeral_stems().get(lemma.rsplit('лет', 1)[0])
+            if value is not None:
+                found.add(value)
+                value = None
+        if value is None:
+            if total or current:
+                found.add(total + current)
+            total = current = 0
+        elif lemma in MULTIPLIERS:
+            if value == 1000:
+                total, current = total + (current or 1) * 1000, 0
+            else:
+                current = (current or 1) * value
+        else:
+            current += value
+    return found
+
+
+def numbers_in(text):
+    values = {float(value.replace(',', '.')) for value in NUMBER.findall(text or '')} | spelled_numbers(text)
+    # «3500 килограмм» is also «3,5 т», «1000 метров» — «1 км».
+    return values | {value / 1000 for value in values if value >= 1000}
+
+
+def common_terms(corpus, kazakh=False):
+    """Words in more than a tenth of the rules («автомобиль», «дорога»): they do not tell one rule line from another."""
+    cache = corpus.__dict__.setdefault('_common_terms', {})
+    if kazakh not in cache:
+        source = corpus.kazakh if kazakh else corpus
+        mode = 'prefix' if kazakh else None
+        frequency = Counter(term for rule in source.rules for term in set(terms(rule['text'], mode)))
+        words = KAZAKH_QUANTITY_WORDS if kazakh else QUANTITY_WORDS
+        cache[kazakh] = {term for term, count in frequency.items() if count > len(source.rules) / 10} | \
+            set(terms(words, mode))
+    return cache[kazakh]
+
+
+def number_problems(question, text, cited, seen, context, allowed='', common=frozenset()):
+    """What the number check finds wrong with an answer, given the passages the model saw.
+
+    1. A number with a unit that no seen passage, the question or the conversation contains is made up.
+    2. For a question about a quantity, a line with a number in a passage the answer does not cite, sharing a
+       specific word with the question («50 км/ч - при буксировке»): the model answered from a neighbouring rule
+       (t18: «60 км/ч … (п. 73)», while п. 75 sets 50 км/ч for towing).
+    """
+    problems = []
+    known = numbers_in(allowed) | {112.0}
+    for rule in seen:
+        # Only what the model saw: the found passage, not the whole rule (п. 2 has almost any number).
+        known |= numbers_in(rule.get('passage', rule.get('text', ''))[:PASSAGE_LIMIT])
+    made_up = [match[0] for match in MEASURE.finditer(text) if float(match[1].replace(',', '.')) not in known]
+    if made_up:
+        problems.append(f"в ответе есть числа, которых нет в найденных пунктах: {', '.join(dict.fromkeys(made_up))}; "
+                        'проверь их по пунктам и исправь или убери')
+    if QUANTITY.search(question) and MEASURE.search(text):
+        mode = 'prefix' if is_kazakh(question) else None
+        asked = set(terms(question, mode)) - common
+        # The line with numbers that fits the question best: the largest share of its specific words are the
+        # question's («50 км/ч - при буксировке механических транспортных средств» for «с какой скоростью буксировать»).
+        scored = []
+        for rule in context:
+            for line in rule.get('passage', rule['text']).splitlines():
+                words = set(terms(line, mode)) - common
+                shared = asked & words
+                if MEASURE.search(line) and shared:
+                    scored.append((len(shared) / len(words), rule['id'], line.strip()))
+        best = max((score for score, _, _ in scored), default=0)
+        lines = list(dict.fromkeys(f"[{key}] «{line[:200]}»" for score, key, line in scored
+                                   if score == best and key not in cited))
+        if lines and not any(score == best and key in cited for score, key, _ in scored):
+            problems.append('к вопросу подходит строка найденного пункта, на который ответ не ссылается: ' +
+                            '; '.join(lines[:2]) + '; проверь числа по этой строке и поставь ссылку на пункт')
+    return problems
 
 
 class StudyAgent:
@@ -375,15 +497,15 @@ class StudyAgent:
             result = self.run_model(state)
         except ModelUnavailable as error:
             log.warning('Модель недоступна: %s', error)
-            return {'result': None, 'notice': str(error)}
+            return {'result': None, 'notice': str(error), 'checks': []}
         except Exception:  # noqa: BLE001 — any SDK/provider failure must end in an answer, not a broken request
             log.exception('Ошибка при ответе модели, показан локальный ответ')
-            return {'result': None, 'notice': NO_MODEL_ANSWER}
+            return {'result': None, 'notice': NO_MODEL_ANSWER, 'checks': []}
         if not result:
             # Empty reply, endless tool calls or too many calls at once: the user must know why the answer is short.
-            return {'result': None, 'notice': NO_MODEL_ANSWER}
-        found = result.pop('found', 0)
-        return {'result': result, 'found': found}
+            return {'result': None, 'notice': NO_MODEL_ANSWER, 'checks': []}
+        found, checks = result.pop('found', 0), result.pop('checks', [])
+        return {'result': result, 'found': found, 'checks': checks}
 
     def problems(self, state):
         """What the self-check finds wrong with the model's answer."""
@@ -398,6 +520,8 @@ class StudyAgent:
             # The model wrote its own exam question (with a made-up «correct answer») instead of taking one from the trainer.
             found.append('ученик просил задание, а инструмент recommend_practice не вызван; не придумывай задания и '
                          'ответы к ним сам — вызови recommend_practice и не раскрывай ответ')
+        # Numbers: made up ones, or an answer from a neighbouring rule while a found line fits the question.
+        found.extend(state.get('checks') or [])
         return found
 
     def after_model(self, state):
@@ -421,8 +545,8 @@ class StudyAgent:
                 'Для вопроса о правилах система уже нашла пункты в базе (сообщение «Найденные пункты ПДД»). Отвечай по '
                 'ним и ставь ссылки в квадратных скобках с id найденной записи после утверждений: [pdd-ru-24], '
                 '[pdd-sign-2.5] для знака, [pdd-mark-1.1] для разметки, [pdd-tech-14] и [pdd-fault-19] для допуска '
-                'ТС к эксплуатации и перечня неисправностей, [pdd-kk-24] для официального казахского текста Правил '
-                '(те же номера пунктов). Знаки и разметка — это Приложения 1 и 2 к Правилам, '
+                'ТС к эксплуатации и перечня неисправностей, [pdd-kk-24], [pdd-kk-sign-2.5], [pdd-kk-fault-19] для '
+                'официального казахского текста тех же документов (те же номера). Знаки и разметка — это Приложения 1 и 2 к Правилам, '
                 'допуск ТС и неисправности утверждены тем же приказом. Если найденные пункты не подходят, вызови '
                 'search_rules с запросом словами Правил или get_rule по номеру. Сохраняй условия и исключения. Если '
                 'ответа в Правилах нет (например, о штрафах), прямо скажи об этом. Не '
@@ -524,6 +648,13 @@ class StudyAgent:
             query = state.get('query') or normalize(state['question'])
             if is_crash(query) and has_injuries(query) and '112' not in text[:200]:
                 text = f'Сразу звоните 112 — скорая помощь и полиция.\n\n{text}'
+            kazakh = is_kazakh(state['question']) and getattr(self.corpus, 'kazakh', None) is not None
+            # Numbers the model was given: the question, the conversation, the passages, tool results, the profile.
+            # Native SDK messages (LangChain AIMessage) are objects, not dicts.
+            said = ' '.join(str((item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')) or '')
+                            for item in messages)
+            checks = number_problems(state['question'], text, set(verified), list(sources.values()), context, said,
+                                     common_terms(self.corpus, kazakh)) if self.self_check else []
             return {**self.response(text, used, [sources[key] for key in verified], practice, 'llm'),
-                    'found': len(context)}
+                    'found': len(context), 'checks': checks}
         return None

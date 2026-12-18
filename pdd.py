@@ -18,10 +18,14 @@ STOP_WORDS = set('''или при это как где что кто для ег
 сколько почему зачем значит означает считается делать'''.split())
 # «знак 2.5», «табличка 7.13», «разметка 1.14.1», «линия 1.1» — запись Приложения 1 или 2 по номеру.
 SIGN_QUERY = re.compile(r'\b(знак\w*|табличк\w*|разметк\w*|лини\w*)\s*(?:№\s*)?(\d+\.\d+(?:\.\d+)?[а-я]?)')
+# Kazakh puts the number first: «2.5 белгісі», «7.21 тақтайшасы», «1.1 таңбасы», «1.1 сызығы».
+SIGN_QUERY_KK = re.compile(r'(?<![\d.])(\d+\.\d+(?:\.\d+)?)\s*(белгі\w*|тақтайша\w*|кесте\w*|таңба\w*|сызы[қғ]\w*)')
 # Вопрос о знаке или разметке (словами, номером или по виду, как в описании фото).
 SIGN_INTENT = re.compile(r'\b(?:знак(?:и|а|ов|ом|у|ами|ах)?\b(?!\s+аварийн)|табличк\w*|разметк\w*|(?<!стоп-)лини[яиюей]\w*|сплошн\w*|прерывист\w*|зебр\w*|'
                          r'треугольн\w*|круг\w*|ромб\w*|квадрат\w*|прямоугольн\w*|восьмиуголь\w*|кайм\w*|'
-                         r'надпис\w*|стрелк\w*|кирпич\w*|stop|стоп(?![-\w]))', re.I)
+                         r'надпис\w*|стрелк\w*|кирпич\w*|stop|стоп(?![-\w])|'
+                         # Kazakh: белгі (but not «белгіленген» — «established»), тақтайша, таңба, сызық, кірпіш.
+                         r'белгі(?!ле[нуй])\w*|тақтайша\w*|таңба\w*|сызы[қғ]\w*|кірпіш\w*)', re.I)
 SUBITEM = re.compile(r'^\d+(?:-\d+)?\)\s')
 # Записи Приложений 1–2: без слов о знаках они уступают пунктам Правил (вес appendix_weight).
 APPENDIX_KINDS = ('sign', 'mark', 'sign-note', 'mark-note')
@@ -107,9 +111,110 @@ def normalize_word(word, mode='lemma'):
     return word[:5] if len(word) > 5 else word
 
 
+# Kazakh is often typed without its letters («кимге жол беру керек») or in Latin («kimge zhol beru kerek»).
+# Words are compared by a skeleton that drops what such typing loses: қ = к, і = и = ы, ұ = ү = у, я = иа …
+SKELETON = str.maketrans({'ә': 'а', 'ғ': 'г', 'қ': 'к', 'ң': 'н', 'ө': 'о', 'ұ': 'у', 'ү': 'у', 'һ': 'х', 'і': 'и',
+                          'ы': 'и', 'й': 'и', 'э': 'е', 'ё': 'ио', 'ю': 'иу', 'я': 'иа', 'ц': 'тс', 'щ': 'ш',
+                          'ъ': '', 'ь': ''})
+LATIN = (('shch', 'ш'), ('sh', 'ш'), ('ch', 'ч'), ('zh', 'ж'), ('kh', 'х'), ('gh', 'г'), ('ng', 'н'), ('ts', 'тс'),
+         ('a', 'а'), ('b', 'б'), ('c', 'с'), ('d', 'д'), ('e', 'е'), ('f', 'ф'), ('g', 'г'), ('h', 'х'), ('i', 'и'),
+         ('j', 'ж'), ('k', 'к'), ('l', 'л'), ('m', 'м'), ('n', 'н'), ('o', 'о'), ('p', 'п'), ('q', 'к'), ('r', 'р'),
+         ('s', 'с'), ('t', 'т'), ('u', 'у'), ('v', 'в'), ('w', 'у'), ('x', 'х'), ('y', 'и'), ('z', 'з'), ('á', 'а'),
+         ('ǵ', 'г'), ('ı', 'и'), ('ń', 'н'), ('ó', 'о'), ('ú', 'у'), ('ý', 'у'), ('ä', 'а'), ('ö', 'о'), ('ü', 'у'),
+         ('ç', 'ч'), ('ş', 'ш'))
+# Question and everyday words that the text of the Rules lacks.
+KAZAKH_EVERYDAY = ('неше қанша кімге кім қандай қайда қашан неге деген бола болады болама ма ме ба бе па пе керек '
+                   'бар жоқ рұқсат маған саған мен сен біз сіз менің сенің жүргізуге жүргізу жастан жылдамдық '
+                   'жылдамдықпен айыппұл көлік көлікті машина машинаны жолда жолға тоқтауға тұраққа қоюға '
+                   'бере ала алады алама бермеу жазып айтып түсіндір көмектес').split()
+LATIN_WORD = re.compile(r'[a-záǵıńóúýäöüçş]+')
+
+
+RUSSIAN_LATIN = (('shch', 'щ'), ('sch', 'щ'), ('yo', 'ё'), ('yu', 'ю'), ('ya', 'я'), ('zh', 'ж'), ('kh', 'х'),
+                 ('ts', 'ц'), ('ch', 'ч'), ('sh', 'ш'), *zip('abvgdezijklmnoprstufhcwxq', 'абвгдезийклмнопрстуфхцвхк'))
+
+
+def russian_known(token):
+    """pymorphy knows the word as Russian; a Latin word is tried as Russian transliteration («mozhno» → «можно»)."""
+    morph = _morph()
+    if not morph:
+        return False
+    if re.search('[а-я]', token):
+        return morph.word_is_known(token)
+    if not LATIN_WORD.fullmatch(token):
+        return False
+    for y in ('ы', 'й'):  # «y» is «ы» in «tolko golovnoy» → «й» after a vowel, «ы» elsewhere: try both
+        word = token
+        for latin, cyrillic in RUSSIAN_LATIN:
+            word = word.replace(latin, cyrillic)
+        word = re.sub(r'(?<=[аеиоуыэюяё])y', 'й', word).replace('y', y)
+        if morph.word_is_known(word):
+            return True
+    return False
+
+
+def skeleton(word):
+    word = word.lower()
+    if LATIN_WORD.fullmatch(word):
+        for latin, cyrillic in LATIN:
+            word = word.replace(latin, cyrillic)
+    return word.replace('ё', 'е').translate(SKELETON)
+
+
+@lru_cache(maxsize=1)
+def kazakh_words():
+    """Skeleton → the most frequent word of the official Kazakh text with it («кимге» → «кімге»)."""
+    path = ROOT / 'data' / 'pdd_rules_kk.jsonl'
+    if not path.is_file():
+        return {}
+    counts = Counter(WORD.findall(path.read_text(encoding='utf-8').lower())) + Counter(KAZAKH_EVERYDAY)
+    words = {}
+    for word, _ in counts.most_common():
+        if not word.isdecimal() and re.search('[а-я]', word):
+            words.setdefault(skeleton(word), word)
+    return words
+
+
+@lru_cache(maxsize=1)
+def kazakh_prefixes():
+    return {key[:5] for key in kazakh_words() if len(key) >= 5}
+
+
+@lru_cache(maxsize=1024)
+def kazakh_query(text):
+    """The question in Kazakh letters if it is Kazakh, else None.
+
+    With Kazakh letters the question is returned as is. Without them a word counts as Kazakh when its skeleton is a
+    word of the official Kazakh text and pymorphy does not know it as Russian («керек», «жол»); words of both
+    languages («беру», «не») count for neither. Two Kazakh words, or one in a short question with no Russian word,
+    make the question Kazakh, and its words get their letters back from the Kazakh text.
+    """
+    text = text or ''
+    if KAZAKH.search(text):
+        return text
+    words = kazakh_words()
+    if not words:
+        return None
+    tokens = re.findall(r'[а-яёa-záǵıńóúýäöüçş]+', text.lower())
+    kazakh = russian = 0
+    for token in tokens:
+        key = skeleton(token)
+        known = russian_known(token)
+        # An inflected form the text lacks («жастан» for «жасқа») is matched by its first five letters.
+        if (key in words and len(key) > 2 or len(key) > 5 and key[:5] in kazakh_prefixes()) and not known:
+            kazakh += 1
+        elif known and key not in words and token not in STOP_WORDS:
+            russian += 1
+    if not (kazakh >= 2 and kazakh > russian or kazakh == 1 and not russian and len(tokens) <= 3):
+        return None
+    # Latin words the text lacks are still written in Cyrillic: the Kazakh index and embeddings expect it.
+    return re.sub(r'[а-яёa-záǵıńóúýäöüçş]+', lambda match: words.get(skeleton(match[0])) or (
+        skeleton(match[0]) if LATIN_WORD.fullmatch(match[0].lower()) else match[0]), text, flags=re.I)
+
+
 def is_kazakh(text):
-    """A question with letters that only Kazakh has («бағдаршам деген не?»). Kazakh typed without them is not caught."""
-    return bool(KAZAKH.search(text or ''))
+    """A Kazakh question: with Kazakh letters («бағдаршам деген не?»), without them or in Latin (kazakh_query)."""
+    return kazakh_query(text or '') is not None
 
 
 def best_mode():
@@ -176,12 +281,15 @@ def chunk_rule(rule, max_chars=300):
     return [f'{header}\n{chunk}' if header else chunk for chunk in chunks]
 
 
-def load_signs():
-    """Знаки и разметка (Приложения 1 и 2). К знакам добавляется описание внешнего вида для поиска по фото."""
+def load_signs(filename='pdd_signs.jsonl'):
+    """Знаки и разметка (Приложения 1 и 2). К знакам добавляется описание внешнего вида для поиска по фото.
+
+    The descriptions are Russian, as the vision model's photo descriptions: the Kazakh signs get none.
+    """
     path = ROOT / 'data' / 'sign_appearance.json'
-    looks = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    looks = json.loads(path.read_text(encoding='utf-8')) if path.is_file() and filename == 'pdd_signs.jsonl' else {}
     signs = []
-    for sign in load_jsonl('pdd_signs.jsonl'):
+    for sign in load_jsonl(filename):
         look = next((looks[number] for number in sign.get('numbers', []) if number in looks), None) \
             if sign['kind'] == 'sign' else None
         if look:
@@ -194,10 +302,14 @@ def load_signs():
 def find_numbered(corpus, question):
     """Запись о знаке или разметке, номер которой назван в вопросе: «знак 2.5», «разметка 1.14.1»."""
     match = SIGN_QUERY.search(question.lower())
-    if not match:
-        return None
-    kind = 'mark' if match[1].startswith(('разметк', 'лини')) else 'sign'
-    return corpus.by_number.get((kind, match[2])) if hasattr(corpus, 'by_number') else None
+    if match:
+        kind, number = 'mark' if match[1].startswith(('разметк', 'лини')) else 'sign', match[2]
+    else:
+        match = SIGN_QUERY_KK.search(question.lower())
+        if not match:
+            return None
+        kind, number = 'mark' if match[2].startswith(('таңба', 'сызы')) else 'sign', match[1]
+    return corpus.by_number.get((kind, number)) if hasattr(corpus, 'by_number') else None
 
 
 def find_named(corpus, question):
@@ -235,17 +347,19 @@ class Corpus:
                  k1=1.5, b=0.75, weights=(1.0, 1.0, 5.0), chunk_chars=300, appendices=True, appendix_weight=0.3,
                  admission=True, kazakh=True, rules_file='pdd_rules.jsonl'):
         self.rules = load_jsonl(rules_file)
+        # The same documents in Kazakh: pdd_rules_kk.jsonl → pdd_admission_kk.jsonl, pdd_signs_kk.jsonl.
+        suffix = rules_file[len('pdd_rules'):]
         # Допуск ТС к эксплуатации и перечень неисправностей (тот же приказ № 534) ищутся как основной текст:
         # вопрос «можно ли ездить с лысой резиной» не о знаках, и эти записи не должны уступать пунктам Правил.
-        if admission and (ROOT / 'data' / 'pdd_admission.jsonl').is_file():
-            self.rules += load_jsonl('pdd_admission.jsonl')
+        if admission and (ROOT / 'data' / f'pdd_admission{suffix}').is_file():
+            self.rules += load_jsonl(f'pdd_admission{suffix}')
         # Лексический индекс только по основному тексту: для вопросов не о знаках статистики BM25 и TF-IDF
         # остаются такими же, как без приложений. Фрагменты основного текста идут первыми, номера совпадают.
         self.main = None
-        if appendices and (ROOT / 'data' / 'pdd_signs.jsonl').is_file():
+        if appendices and (ROOT / 'data' / f'pdd_signs{suffix}').is_file():
             self.main = Corpus(analyzer, chunking, expansion, method, None, k1, b, weights, chunk_chars,
-                               appendices=False, admission=admission)
-            self.rules += load_signs()
+                               appendices=False, admission=admission, kazakh=False, rules_file=rules_file)
+            self.rules += load_signs(f'pdd_signs{suffix}')
         self.by_id = {rule['id']: rule for rule in self.rules}
         self.appendix_weight = appendix_weight
         self.by_number = {}
@@ -277,7 +391,8 @@ class Corpus:
         self.kazakh = None
         if kazakh and rules_file == 'pdd_rules.jsonl' and (ROOT / 'data' / 'pdd_rules_kk.jsonl').is_file():
             self.kazakh = Corpus('prefix', chunking, False, method, embedder, k1, b, weights, chunk_chars,
-                                 appendices=False, admission=False, kazakh=False, rules_file='pdd_rules_kk.jsonl')
+                                 appendices=appendices, appendix_weight=appendix_weight, admission=admission,
+                                 kazakh=False, rules_file='pdd_rules_kk.jsonl')
             # With embeddings, only they rank the Kazakh text: on the Kazakh dev set (data/rag_kazakh_dev.jsonl,
             # qa/kazakh_variants.py) prefix-based lexical rankings added noise (Hit@1 0.70 hybrid vs 0.80 dense).
             # Without embeddings the lexical rankings remain the fallback.
@@ -393,9 +508,12 @@ class Corpus:
 
         dense_query — текст для эмбеддинга (вопрос как его ввёл пользователь); лексика ищет по question.
         """
-        if self.kazakh is not None and is_kazakh(question):
+        kazakh = kazakh_query(question) if self.kazakh is not None else None
+        if kazakh is not None:
             self.kazakh.last_error = self.last_error
-            found = self.kazakh.search_passages(question, limit, dense_query)
+            # Kazakh typed without its letters is searched with them restored: the index has the official spelling.
+            dense = kazakh_query(dense_query) or dense_query if dense_query else None
+            found = self.kazakh.search_passages(kazakh, limit, dense if dense_query else None)
             self.last_error = self.kazakh.last_error  # a dense failure must be visible on the main corpus too
             return found
         query = expand(question) if self.expansion else question

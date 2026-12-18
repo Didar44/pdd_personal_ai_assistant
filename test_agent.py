@@ -8,7 +8,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from agent import CITATION, DASHES, StudyAgent
+from agent import CITATION, DASHES, StudyAgent, spelled_numbers
 from model import ModelClient, ModelUnavailable, google_error_notice
 from pdd import Corpus, load_jsonl
 
@@ -187,6 +187,34 @@ class StudyAgentTest(unittest.TestCase):
         model.agent_message.side_effect = [{'content': 'Привет! Я репетитор по ПДД.'}]
         self.agent(model).run('Привет', [], {})
         self.assertEqual(model.agent_message.call_count, 2)
+
+    def test_self_check_compares_numbers_with_the_found_rules(self):
+        def run(question, *replies):
+            model = Mock(chat_model='simulation')
+            model.agent_message.side_effect = [{'content': reply} for reply in replies]
+            result = self.agent(model).run(question, [], {})
+            hints = [m['content'] for m in model.agent_message.call_args_list[-1][0][0]
+                     if 'Проверка ответа' in str(m.get('content'))]
+            return result, model.agent_message.call_count, hints
+        # t18: the answer cites the city limit while the found п. 75 sets 50 км/ч for towing.
+        result, calls, hints = run('С какой скоростью можно буксировать машину?',
+                                   'В населённом пункте не более 60 км/ч [pdd-ru-73].',
+                                   'При буксировке — не более 50 км/ч [pdd-ru-75].')
+        self.assertEqual(calls, 2)
+        self.assertIn('[pdd-ru-75] «2) 50 км/ч - при буксировке', hints[0])
+        self.assertEqual([rule['id'] for rule in result['sources']], ['pdd-ru-75'])
+        # A made-up distance; the Rules spell «ближе ста метров», so 100 м is a known number.
+        _, calls, hints = run('Можно ли обгонять перед железнодорожным переездом?',
+                              'Нельзя ближе 150 м до переезда [pdd-ru-81].', 'Нельзя ближе 100 м [pdd-ru-81].')
+        self.assertEqual(calls, 2)
+        self.assertIn('150 м', hints[0])
+        for question, reply in (('С какой скоростью можно буксировать машину?', 'Не более 50 км/ч [pdd-ru-75].'),
+                                ('Можно ли обгонять перед железнодорожным переездом?',
+                                 'Нельзя на переезде и ближе 100 метров перед ним [pdd-ru-81].')):
+            with self.subTest(question=question):
+                self.assertEqual(run(question, reply)[1], 1)
+        self.assertEqual(spelled_numbers('трех тысяч пятьсот килограмм, ближе ста метров, жүз елу метр, он бес'),
+                         {3500, 100, 150, 15})
 
     def test_requested_task_comes_from_the_trainer_not_from_the_model(self):
         made_up = {'content': 'Задание: на какой скорости можно обгонять? Правильный ответ: до 60 км/ч.'}
@@ -435,6 +463,44 @@ class StudyAgentTest(unittest.TestCase):
         # The fallback used to call every Kazakh question off-topic: no Kazakh word occurs in the Russian text.
         self.assertFalse(off_topic(self.corpus, 'мопед жүргізуге неше жастан рұқсат етіледі?'))
         self.assertTrue(off_topic(self.corpus, 'алматыда ауа райы қандай?'))
+
+    def test_kazakh_typed_without_its_letters_or_in_latin_is_kazakh(self):
+        from pdd import kazakh_query
+        from rag import off_topic
+        self.assertEqual(kazakh_query('кимге жол беру керек'), 'кімге жол беру керек')
+        self.assertEqual(kazakh_query('qiylysta kimge jol beru kerek'), 'қиылыста кімге жол беру керек')
+        self.assertEqual(kazakh_query('Mopedti neshe jastan zhurgizuge bolady'), 'мопедті неше жастан жүргізуге болады')
+        # Russian, also in Latin or with typos, and English stay Russian / English.
+        for question in ('Можно ли обгонять на мосту?', 'mozhno li na elektrosamokate ekhat po trotuaru?',
+                         'Мжоно ли обгонять на мсоту?', 'can I overtake on a bridge?', 'привет кто ты'):
+            with self.subTest(question=question):
+                self.assertIsNone(kazakh_query(question))
+        self.assertTrue(all(rule['id'].startswith('pdd-kk-') for rule in self.corpus.search('багдаршам деген не')))
+        # The local fallback checks a Kazakh request against the Kazakh text, by prefixes, without question words.
+        for question in ('Маған өлең жазып бер', 'Маган олен жазып бер', 'Палау қалай пісіреді?'):
+            with self.subTest(question=question):
+                self.assertTrue(off_topic(self.corpus, question))
+        self.assertFalse(off_topic(self.corpus, 'Баска коликти суйрегенде кандай жылдамдыкпен журуге болады?'))
+
+    def test_kazakh_signs_and_admission_have_the_russian_numbers_and_are_found(self):
+        from collect import extract_admission, extract_appendices
+        source = Path(__file__).parent / 'data' / 'source'
+        russian_html = (source / 'adilet-534-ru.html').read_text(encoding='utf-8')
+        kazakh_html = (source / 'adilet-534-kk.html').read_text(encoding='utf-8')
+        russian = {entry['id'] for entry in extract_appendices(russian_html, '2026-12-12')}
+        kazakh = {entry['id'].replace('pdd-kk-', 'pdd-', 1): entry for entry in
+                  extract_appendices(kazakh_html, '2026-12-18', 'kk')}
+        # The two texts differ in a few numbers («3.17» for «3.17.1» in the Kazakh one), not more.
+        self.assertGreaterEqual(len(russian & set(kazakh)), 265)
+        self.assertEqual(kazakh['pdd-sign-2.5']['label'], '2.5 белгісі')
+        self.assertEqual(kazakh['pdd-sign-5.19.1']['numbers'], ['5.19.1', '5.19.2', '5.19.3'])
+        self.assertEqual({entry['id'].replace('pdd-', 'pdd-kk-', 1) for entry in extract_admission(russian_html, '')},
+                         {entry['id'] for entry in extract_admission(kazakh_html, '', 'kk')})
+        self.assertEqual(self.corpus.search('2.5 белгісі нені білдіреді?')[0]['id'], 'pdd-kk-sign-2.5')
+        self.assertEqual(self.corpus.search('Протектор биіктігі қанша болса жеңіл көлікті пайдалануға болмайды?')[0]['id'],
+                         'pdd-kk-fault-19')
+        self.assertEqual(CITATION.findall('[pdd-kk-sign-2.5] [pdd-kk-fault-g1] [pdd-kk-service-list]'),
+                         ['pdd-kk-sign-2.5', 'pdd-kk-fault-g1', 'pdd-kk-service-list'])
 
     def test_kazakh_question_gets_a_kazakh_answer_with_kazakh_citations(self):
         model = Mock(chat_model='simulation')

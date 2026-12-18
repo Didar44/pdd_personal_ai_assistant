@@ -1,7 +1,7 @@
 """Нормализация запроса, извлечение пунктов и локальный (без LLM) ответ по найденному фрагменту."""
 import re
 
-from pdd import RULE_NUMBER, THESAURUS, is_kazakh, terms
+from pdd import RULE_NUMBER, THESAURUS, kazakh_query, terms
 
 # ДТП описывают не только словами «ДТП» и «авария»: «сбил человека», «врезался», «наехал на пешехода».
 CRASH_QUERY = re.compile(r'\b(?:дтп|авар(?:и|ии|ию|ия|ией)|аври[яию]|дорожно[ -]транспортн\w* происшеств\w*|'
@@ -34,6 +34,11 @@ FINE_NOTICE = ('Сумм штрафов нет в Правилах дорожн�
 CRASH_RULES = ('pdd-ru-9', 'pdd-ru-44', 'pdd-ru-45', 'pdd-ru-8')
 VAGUE = set(terms('так вот попал решить проблема помочь помоги ситуация знаю привет хочу разобраться пример '
                   'совет подскажи расскажи объясни проще подробнее дальше'))
+# Kazakh question words, numerals and everyday verbs: they occur in the Rules too and say nothing about the topic
+# («Екі қосу екі неше болады?»).
+KAZAKH_VAGUE = set(terms('неше қанша қандай қалай кім кімге қай қайда қашан неге не деген бола болады болама ма ме '
+                         'керек бар жоқ маған саған мен сен біз сіз бір екі үш төрт бес алты жеті сегіз тоғыз он '
+                         'жүз мың айтып бер берші жазып көмектес түсіндір білгім келеді', 'prefix'))
 EMERGENCY_SOURCE = {
     'id': 'egov-dtp', 'title': 'eGov Казахстан · Что делать при ДТП',
     'text': 'Официальная памятка об экстренной помощи и оформлении ДТП.',
@@ -70,21 +75,27 @@ def off_topic(corpus, question):
     Used only by the local fallback, which otherwise answers anything with the nearest rule. On the 94 dev/holdout/
     signs questions the share of known words is at least 0.33; on off-topic requests it is 0-0.25.
     """
-    if is_kazakh(question) and getattr(corpus, 'kazakh', None) is not None:
-        # A Kazakh question is checked against the Kazakh text: no Kazakh word occurs in the Russian Rules.
-        corpus = corpus.kazakh
-    vocabulary = getattr(corpus, 'vocabulary', None)
-    if vocabulary is None:
-        vocabulary = {term for chunk in corpus.chunks for term in terms(chunk['text'])}
-        vocabulary |= set(terms(' '.join(THESAURUS)))
-        corpus.vocabulary = vocabulary
     if INJECTION.search(question):
         return True
+    kazakh = kazakh_query(question) if getattr(corpus, 'kazakh', None) is not None else None
+    if kazakh is not None:
+        # A Kazakh question is checked against the Kazakh text (no Kazakh word occurs in the Russian Rules), with its
+        # letters restored and by 5-letter prefixes, as the Kazakh index: pymorphy lemmas of Kazakh words are noise.
+        # The threshold is higher: the Kazakh text shares everyday words («ауа» — air, of pneumatic brakes) with
+        # off-topic requests, while the 20 Kazakh dev questions have at least 0.75 of their words in it.
+        corpus, question, mode, vague, threshold = corpus.kazakh, kazakh, 'prefix', KAZAKH_VAGUE, 0.5
+    else:
+        mode, vague, threshold = None, VAGUE, 0.3
+    vocabulary = getattr(corpus, 'vocabulary', None)
+    if vocabulary is None:
+        vocabulary = {term for chunk in corpus.chunks for term in terms(chunk['text'], mode)}
+        vocabulary |= set(terms(' '.join(THESAURUS), mode))
+        corpus.vocabulary = vocabulary
     # Numbers alone («сколько будет 2+2») are not a traffic question: rule numbers are caught earlier by has_topic.
-    words = [term for term in dict.fromkeys(terms(question)) if term not in VAGUE and not term.isdecimal()]
+    words = [term for term in dict.fromkeys(terms(question, mode)) if term not in vague and not term.isdecimal()]
     if not words:
         return bool(re.search(r'\d', question))
-    return sum(term in vocabulary for term in words) / len(words) < 0.3
+    return sum(term in vocabulary for term in words) / len(words) < threshold
 
 
 def strip_preamble(question):

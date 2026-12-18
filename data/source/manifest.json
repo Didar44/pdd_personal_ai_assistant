@@ -9,6 +9,8 @@
     "source_url": "https://old.adilet.zan.kz/kaz/docs/V2300033003",
     "snapshot_date": "2026-12-18",
     "sha256": "f39a8e08b9d14f908f9ebbcf66bb4df13edcd3f1ca4acc06e168d64b854507fc",
-    "rules": 203
+    "rules": 203,
+    "signs_and_markings": 270,
+    "vehicle_admission": 64
   }
 }

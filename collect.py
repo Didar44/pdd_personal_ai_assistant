@@ -102,34 +102,52 @@ def extract_rules_kk(html, snapshot_date, russian):
 # --- Приложения 1 и 2: дорожные знаки и разметка ------------------------------------------------
 SIGN_NUMBER = r'\d+\.\d+(?:\.\d+)?[а-я]?'
 # Абзац о знаке или линии разметки: «2.5 "…"», «1.11.1, 1.11.2 "…"», «1.4.1 - 1.4.6 "…"», «1.14.1, 1.14.2 ("зебра") - …».
-ENTRY = re.compile(rf'^({SIGN_NUMBER}(?:\s*(?:,|-|–|и)\s*{SIGN_NUMBER})*)\.?\s*(?=["“«(\-–]|$)')
-# (вид, начало приложения, конец текстовой части, подпись для одного номера, для нескольких)
-APPENDICES = (('sign', 'Приложение 1 к Правилам<br>', 'Рис. 2', 'знак', 'знаки'),
-              ('mark', 'Приложение 2 к Правилам', 'Рисунок 3', 'разметка', 'разметка'))
+ENTRY = re.compile(rf'^({SIGN_NUMBER}(?:\.?\s*(?:,|-|–|и|және)\s*{SIGN_NUMBER})*)\.?\s*(?=["“«(\-–]|$)')
+# Per language: (вид, начало приложения, конец текстовой части, подпись одного номера, нескольких), the chapter heading,
+# paragraphs to skip, «Знак 2.5 может…» / «2.5 белгісі…» that continues a sign, and how labels are written.
+APPENDIX_MARKUP = {
+    'ru': {'appendices': (('sign', 'Приложение 1 к Правилам<br>', 'Рис. 2', 'знак', 'знаки'),
+                          ('mark', 'Приложение 2 к Правилам', 'Рисунок 3', 'разметка', 'разметка')),
+           'chapter': r'Глава\s+(\d+)\.\s+(.+)', 'skip': ('Сноска.', 'Примечание. Нумерация'),
+           'mentioned': rf'(?:Знак|Табличка)\s+({SIGN_NUMBER})(?!\s*(?:,|-|–|и)\s*\d)',
+           'continues': r'Знак\s+[а-я]', 'url': SOURCE_URL, 'prefix': 'pdd',
+           'one': '{word} {first}', 'range': '{word} {first}–{last}', 'list': '{word} {lead}',
+           'appendix': 'Приложение {appendix}. {name}', 'note': 'прил. {appendix}, гл. {chapter}',
+           'note_number': 'гл. {chapter}', 'note_name': 'Общие положения'},
+    'kk': {'appendices': (('sign', 'қағидаларына<br>1-қосымша', '2-сурет. ЖОЛ', 'белгісі', 'белгілері'),
+                          ('mark', 'қағидаларына<br>2-қосымша', '3-сурет. ЖОЛ', 'таңбасы', 'таңбалары')),
+           'chapter': r'(\d+)\s*-\s*тарау\.\s*(.+)', 'skip': ('Ескерту.', 'Ескертпе.'),
+           'mentioned': rf'({SIGN_NUMBER})\s+(?:белгісі|тақтайшасы|кестесі)\b',
+           'continues': r'Белгі\s+[а-яәғқңөұүһі]', 'url': SOURCE_URL_KK, 'prefix': 'pdd-kk',
+           'one': '{first} {word}', 'range': '{first}–{last} {word}', 'list': '{lead} {word}',
+           'appendix': '{appendix}-қосымша. {name}', 'note': '{appendix}-қосымша, {chapter}-тарау',
+           'note_number': '{chapter}-тарау', 'note_name': 'Жалпы ережелер'},
+}
 
 
 def sign_numbers(lead, text=''):
     """Номера из начала абзаца и из пар «4.1.2 "Движение направо"»; диапазон 1.4.1 - 1.4.6 разворачивается."""
     numbers = []
-    for part in re.split(r'\s*(?:,|\bи\b)\s*', lead):
-        span = re.fullmatch(rf'(\d+(?:\.\d+)*)\.(\d+)\s*[-–]\s*(\d+(?:\.\d+)*)\.(\d+)', part.strip())
+    for part in re.split(r'\s*(?:,|\bи\b|\bжәне\b)\s*', lead):
+        # «1.4.1 - 1.4.6»; the Kazakh text also writes «5.19.1. - 5.19.3.».
+        span = re.fullmatch(rf'(\d+(?:\.\d+)*)\.(\d+)\.?\s*[-–]\s*(\d+(?:\.\d+)*)\.(\d+)\.?', part.strip())
         if span and span[1] == span[3]:
             numbers += [f'{span[1]}.{n}' for n in range(int(span[2]), int(span[4]) + 1)]
         else:
             numbers += re.findall(SIGN_NUMBER, part)
-    numbers += re.findall(rf'({SIGN_NUMBER})\s*"', text)
+    numbers += re.findall(rf'({SIGN_NUMBER})\.?\s*"', text)  # «5.20.2. "Бағытты…"» in the Kazakh text
     return list(dict.fromkeys(numbers))
 
 
-def extract_appendices(html, snapshot_date):
+def extract_appendices(html, snapshot_date, language='ru'):
     """Знаки (Приложение 1) и разметка (Приложение 2): запись на знак или линию плюс общие положения каждой главы.
 
     Абзац без номера дописывается к предыдущей записи, если продолжает её (строчная буква, двоеточие в конце
     предыдущего абзаца, «Знак разрешает…»), или к знаку, с номера которого начинается («Знак 2.5 может быть…»).
     Остальные абзацы главы — общие положения («Линии 1.1 - 1.3 пересекать запрещается»).
     """
-    entries = []
-    for kind, start_marker, end_marker, one, many in APPENDICES:
+    markup, entries = APPENDIX_MARKUP[language], []
+    for kind, start_marker, end_marker, one, many in markup['appendices']:
         start = html.find(start_marker)
         end = html.find(end_marker, start)
         if start < 0 or end < 0:
@@ -140,12 +158,12 @@ def extract_appendices(html, snapshot_date):
             if re.search(r'''\bclass=["'][^"']*\bnote\b''', attributes, re.I):
                 continue
             text = plain_text(body)
-            if not text or text.startswith(('Сноска.', 'Примечание. Нумерация')):
+            if not text or text.startswith(markup['skip']):
                 continue
             anchor = re.search(r'''\bid=["']([^"']+)["']''', attributes)
-            url = f'{SOURCE_URL}#{anchor[1]}' if anchor else SOURCE_URL
+            url = f"{markup['url']}#{anchor[1]}" if anchor else markup['url']
             if tag.lower() == 'h3':
-                heading = re.fullmatch(r'Глава\s+(\d+)\.\s+(.+)', text)
+                heading = re.fullmatch(markup['chapter'], text)
                 chapter = (int(heading[1]), heading[2].rstrip('.')) if heading else None
                 notes = previous = None
                 last_text = ''
@@ -153,11 +171,31 @@ def extract_appendices(html, snapshot_date):
             if not chapter:
                 continue
             common = {'appendix': appendix, 'chapter_number': chapter[0],
-                      'chapter': f'Приложение {appendix}. {chapter[1]}', 'language': 'ru',
+                      'chapter': markup['appendix'].format(appendix=appendix, name=chapter[1]), 'language': language,
                       'source_url': url, 'snapshot_date': snapshot_date}
             lead = ENTRY.match(text)
-            mentioned = re.match(rf'(?:Знак|Табличка)\s+({SIGN_NUMBER})(?!\s*(?:,|-|–|и)\s*\d)', text)
-            if lead and lead[1].split(',')[0].split()[0] in by_number and previous:
+            mentioned = re.match(markup['mentioned'], text)
+            # Kazakh puts the number first: «1.1, 1.2, 1.5 - 1.3. ескерту белгілері … орнатылады», «7.21 кестесі …»
+            # (the text calls a plate «кесте» there). Without a quoted name, and with the first number described above,
+            # it is a statement about signs, not a sign of its own; «1.20 - 1.13 таңбасына жақындағаны…» is new mark 1.20.
+            about = (markup['prefix'] == 'pdd-kk' and not re.search(r'["“«]', text[:80]) and
+                     re.match(r'[\d.,\s\-–]+(?:және\s+[\d.]+\s*)?[а-яәғқңөұүһі \-]{0,40}?'
+                              r'(?:белгі|таңба|тақтайша|кесте)', text))
+            named = sign_numbers(re.match(r'[\d.,\s\-–]+(?:және\s+[\d.]+)?', text)[0]) if about else []
+            about = about and bool(named) and named[0] in by_number
+            if about and len(named) == 1 and named[0] in by_number:
+                target = by_number[named[0]]
+                target['text'] += '\n' + text
+            elif about and notes is not None:
+                target = notes
+                notes['text'] += '\n' + text
+            elif about:
+                target = notes = {'id': f"{markup['prefix']}-{kind}-{chapter[0]}", 'kind': f'{kind}-note', **common,
+                                  'rule_number': markup['note_number'].format(chapter=chapter[0]), 'numbers': [],
+                                  'label': markup['note'].format(appendix=appendix, chapter=chapter[0]),
+                                  'name': markup['note_name'], 'text': text}
+                entries.append(notes)
+            elif lead and lead[1].split(',')[0].split()[0] in by_number and previous:
                 # Номер уже описан выше: это пункт перечня («3.1 - 3.3, 3.19 - на маршрутные…»), а не новый знак.
                 target = previous
                 target['text'] += '\n' + text
@@ -167,26 +205,29 @@ def extract_appendices(html, snapshot_date):
                 if target is None:
                     single = re.fullmatch(SIGN_NUMBER, lead[1].strip())
                     name = re.search(r'["“«]([^"”»]+)["”»]', text)
-                    target = {'id': f'pdd-{kind}-{numbers[0]}', 'kind': kind, **common,
-                              'rule_number': lead[1].strip(), 'numbers': numbers,
-                              'label': f'{one} {numbers[0]}' if len(numbers) == 1 else
-                                       f'{many} {numbers[0]}–{numbers[-1]}' if single else f'{many} {lead[1].strip()}',
+                    lead_text = re.sub(r'\.(?=\s*[-–,])', '', lead[1].strip())  # «5.19.1. - 5.19.3» → «5.19.1 - 5.19.3»
+                    target = {'id': f"{markup['prefix']}-{kind}-{numbers[0]}", 'kind': kind, **common,
+                              'rule_number': lead_text, 'numbers': numbers,
+                              'label': markup['one'].format(word=one, first=numbers[0]) if len(numbers) == 1 else
+                                       markup['range'].format(word=many, first=numbers[0], last=numbers[-1]) if single
+                                       else markup['list'].format(word=many, lead=lead_text),
                               'name': name[1].strip() if name else '', 'text': text}
                     for number in numbers:
                         by_number.setdefault(number, target)
                     entries.append(target)
                 else:
                     target['text'] += '\n' + text
-            elif previous and (text[0].islower() or last_text.endswith(':') or re.match(r'Знак\s+[а-я]', text)):
+            elif previous and (text[0].islower() or last_text.endswith(':') or re.match(markup['continues'], text)):
                 target = previous
                 target['text'] += '\n' + text
             elif mentioned and mentioned[1] in by_number:
                 target = by_number[mentioned[1]]
                 target['text'] += '\n' + text
             elif notes is None:
-                target = notes = {'id': f'pdd-{kind}-{chapter[0]}', 'kind': f'{kind}-note', **common,
-                                  'rule_number': f'гл. {chapter[0]}', 'numbers': [],
-                                  'label': f'прил. {appendix}, гл. {chapter[0]}', 'name': 'Общие положения',
+                target = notes = {'id': f"{markup['prefix']}-{kind}-{chapter[0]}", 'kind': f'{kind}-note', **common,
+                                  'rule_number': markup['note_number'].format(chapter=chapter[0]), 'numbers': [],
+                                  'label': markup['note'].format(appendix=appendix, chapter=chapter[0]),
+                                  'name': markup['note_name'],
                                   'text': text}
                 entries.append(notes)
             else:
@@ -208,9 +249,34 @@ ADMISSION = (('tech', 'Основные положения по допуску',
               'Перечень неисправностей, при которых запрещается эксплуатация транспортных средств'),
              ('service', 'Перечень оперативных и специальных служб', 'перечень спецслужб',
               'Перечень служб, транспорт которых оборудуется спецсигналами (мигалкой и сиреной)'))
+ADMISSION_MARKUP = {
+    'ru': {'documents': ADMISSION, 'start': 'Основные положения по допуску транспортных средств к эксплуатации</h3>',
+           'end': 'Если Вы обнаружили на странице ошибку',
+           'skip': ('Сноска.', 'Утвержден приказом', 'Приложение к Основным'), 'chapter': r'Глава\s+(\d+)\.\s+(.+)',
+           'table': 'Таблица', 'url': SOURCE_URL, 'prefix': 'pdd', 'item': '{label} {number}',
+           'chapter_title': '{title}. Глава {chapter}. {name}', 'chapter_number': 'гл. {chapter}',
+           'chapter_label': 'перечень неисправностей, гл. {chapter}', 'list': 'перечень',
+           'braking': '{name}, категория {category}: тормозной путь не более {distance} м, '
+                      'установившееся замедление не менее {deceleration} м/с2'},
+    'kk': {'documents': (('tech', 'Көлік құралдарын пайдалануға рұқсат беру', 'рұқсат беру ережелері',
+                          'Көлік құралдарын пайдалануға рұқсат беру жөніндегі негізгі ережелер'),
+                         ('fault', 'Көлік құралдарын пайдалануға тыйым салынатын', 'ақаулар тізбесі',
+                          'Көлік құралдарын пайдалануға тыйым салынатын ақаулар мен жағдайлар тізбесі'),
+                         ('service', 'Көлігі арнайы жарық', 'арнаулы қызметтер тізбесі',
+                          'Көлігі арнайы жарық және дыбыс сигналдарымен жабдықталатын қызметтер тізбесі')),
+           'start': 'Көлік құралдарын пайдалануға рұқсат беру жөніндегі негізгі ережелер</h3>', 'end': 'Егер Сіз',
+           'skip': ('Ескерту.', 'Қазақстан Республикасының Ішкі істер министрі 2023',
+                    'Көлік құралдарын пайдалануға рұқсат беру жөніндегі негізгі ережелерге қосымша'),
+           'chapter': r'(\d+)\s*-\s*тарау\.\s*(.+)', 'table': 'Кесте', 'url': SOURCE_URL_KK, 'prefix': 'pdd-kk',
+           'item': '{label}, {number}-тармақ', 'chapter_title': '{title}. {chapter}-тарау. {name}',
+           'chapter_number': '{chapter}-тарау', 'chapter_label': 'ақаулар тізбесі, {chapter}-тарау',
+           'list': 'тізбе',
+           'braking': '{name}, {category} санаты: тежеу жолы {distance} м-ден артық емес, '
+                      'белгіленген бәсеңдету {deceleration} м/с2-ден кем емес'},
+}
 
 
-def braking_table(cells):
+def braking_table(cells, row_format=ADMISSION_MARKUP['ru']['braking']):
     """Ячейки таблицы норм торможения → строки «Грузовые автомобили, категория N1 N2, N3: тормозной путь не более
     18,3 м, установившееся замедление не менее 5,0 м/с2». Строка кончается парой чисел; название без пары чисел
     относится к следующим строкам («М2, М3» — продолжение пассажирских автомобилей)."""
@@ -223,20 +289,21 @@ def braking_table(cells):
             if len(labels) == 2:
                 name = labels[0]
             category = labels[-1] if labels else ''
-            rows.append(f'{name}, категория {category}: тормозной путь не более {distance} м, '
-                        f'установившееся замедление не менее {deceleration} м/с2')
+            rows.append(row_format.format(name=name, category=category, distance=distance,
+                                          deceleration=deceleration))
             pending = []
     if not rows or pending:
         raise ValueError(f'Не удалось разобрать таблицу норм торможения: {cells}')
     return '\n'.join(rows)
 
 
-def extract_admission(html, snapshot_date):
+def extract_admission(html, snapshot_date, language='ru'):
     """Записи о допуске ТС к эксплуатации: pdd-tech-N, pdd-fault-N (вступление главы — pdd-fault-gN) и
     pdd-service-list. Нумерованный абзац начинает запись; подпункты «1)» и абзацы без номера дописываются к ней."""
-    start = html.find('Основные положения по допуску транспортных средств к эксплуатации</h3>')
+    markup = ADMISSION_MARKUP[language]
+    start = html.find(markup['start'])
     start = html.rfind('<h3', 0, start)
-    end = html.find('Если Вы обнаружили на странице ошибку', start)
+    end = html.find(markup['end'], start)
     if start < 0 or end < 0:
         raise ValueError('В документе не найдены «Основные положения по допуску транспортных средств к эксплуатации».')
     entries, document, chapter, current = [], None, None, None
@@ -244,19 +311,20 @@ def extract_admission(html, snapshot_date):
         if re.search(r'''\bclass=["'][^"']*\bnote\b''', attributes, re.I):
             continue
         text = plain_text(body)
-        if not text or text.startswith(('Сноска.', 'Утвержден приказом', 'Приложение к Основным')):
+        if not text or text.startswith(markup['skip']):
             continue
         anchor = re.search(r'''\bid=["']([^"']+)["']''', attributes)
-        url = f'{SOURCE_URL}#{anchor[1]}' if anchor else SOURCE_URL
+        url = f"{markup['url']}#{anchor[1]}" if anchor else markup['url']
         if tag.lower() == 'h3':
-            found = next((item for item in ADMISSION if text.startswith(item[1])), None)
-            heading = re.fullmatch(r'Глава\s+(\d+)\.\s+(.+)', text)
+            found = next((item for item in markup['documents'] if text.startswith(item[1])), None)
+            heading = re.fullmatch(markup['chapter'], text)
             if found:
                 document, chapter, current = found, None, None
                 if found[0] == 'service':
-                    current = {'id': 'pdd-service-list', 'kind': 'service', 'chapter_number': 0, 'chapter': found[3],
-                               'rule_number': 'перечень', 'numbers': [], 'label': found[2], 'name': '',
-                               'language': 'ru', 'text': '', 'source_url': url, 'snapshot_date': snapshot_date}
+                    current = {'id': f"{markup['prefix']}-service-list", 'kind': 'service', 'chapter_number': 0,
+                               'chapter': found[3], 'rule_number': markup['list'], 'numbers': [], 'label': found[2],
+                               'name': '', 'language': language, 'text': '', 'source_url': url,
+                               'snapshot_date': snapshot_date}
                     entries.append(current)
             elif heading and document:
                 chapter, current = (int(heading[1]), heading[2]), None
@@ -269,26 +337,30 @@ def extract_admission(html, snapshot_date):
             current['text'] = f"{current['text']}\n{text}" if current['text'] else text
         elif numbered:
             number = numbered[1]
-            current = {'id': f'pdd-{kind}-{number}', 'kind': kind, 'chapter_number': chapter[0] if chapter else 0,
-                       'chapter': f'{title}. Глава {chapter[0]}. {chapter[1]}' if chapter else title,
-                       'rule_number': number, 'numbers': [], 'label': f'{label} {number}', 'name': '',
-                       'language': 'ru', 'text': numbered[2], 'source_url': url, 'snapshot_date': snapshot_date}
+            current = {'id': f"{markup['prefix']}-{kind}-{number}", 'kind': kind,
+                       'chapter_number': chapter[0] if chapter else 0,
+                       'chapter': markup['chapter_title'].format(title=title, chapter=chapter[0], name=chapter[1])
+                       if chapter else title,
+                       'rule_number': number, 'numbers': [], 'label': markup['item'].format(label=label, number=number),
+                       'name': '', 'language': language, 'text': numbered[2], 'source_url': url,
+                       'snapshot_date': snapshot_date}
             entries.append(current)
         elif current is None and kind == 'fault' and chapter:
             # Вступление главы до первого пункта: в главе 1 это нормы тормозного пути с таблицей.
-            current = {'id': f'pdd-fault-g{chapter[0]}', 'kind': kind, 'chapter_number': chapter[0],
-                       'chapter': f'{title}. Глава {chapter[0]}. {chapter[1]}', 'rule_number': f'гл. {chapter[0]}',
-                       'numbers': [], 'label': f'перечень неисправностей, гл. {chapter[0]}', 'name': '',
-                       'language': 'ru', 'text': text, 'source_url': url, 'snapshot_date': snapshot_date}
+            current = {'id': f"{markup['prefix']}-fault-g{chapter[0]}", 'kind': kind, 'chapter_number': chapter[0],
+                       'chapter': markup['chapter_title'].format(title=title, chapter=chapter[0], name=chapter[1]),
+                       'rule_number': markup['chapter_number'].format(chapter=chapter[0]), 'numbers': [],
+                       'label': markup['chapter_label'].format(chapter=chapter[0]), 'name': '',
+                       'language': language, 'text': text, 'source_url': url, 'snapshot_date': snapshot_date}
             entries.append(current)
-        elif current is not None and (text == 'Таблица' or current.get('_cells') is not None):
+        elif current is not None and (text == markup['table'] or current.get('_cells') is not None):
             # Таблица тормозного пути: каждая ячейка — отдельный абзац (4 заголовка, затем строки).
-            current['_cells'] = [] if text == 'Таблица' else current['_cells'] + [text]
+            current['_cells'] = [] if text == markup['table'] else current['_cells'] + [text]
         elif current is not None:
             current['text'] += '\n' + text
     for entry in entries:
         if entry.get('_cells') is not None:
-            entry['text'] += '\n' + braking_table(entry.pop('_cells'))
+            entry['text'] += '\n' + braking_table(entry.pop('_cells'), markup['braking'])
     ids = [entry['id'] for entry in entries]
     if len(entries) < 50 or len(ids) != len(set(ids)):
         raise ValueError('Пунктов о допуске ТС слишком мало или номера повторяются. Проверьте HTML.')
@@ -326,14 +398,23 @@ def main():
         kazakh_original = kazakh_file.read_bytes()
         kazakh_date = (date.fromisoformat(args.kazakh[1]).isoformat() if args.kazakh else
                        previous['kazakh']['snapshot_date'])
-        kazakh = extract_rules_kk(kazakh_original.decode('utf-8-sig'), kazakh_date, rules)
+        kazakh_html = kazakh_original.decode('utf-8-sig')
+        kazakh = extract_rules_kk(kazakh_html, kazakh_date, rules)
+        kazakh_signs = extract_appendices(kazakh_html, kazakh_date, 'kk')
+        kazakh_admission = extract_admission(kazakh_html, kazakh_date, 'kk')
+        # The same documents in both languages: the Kazakh admission entries must have the Russian numbers.
+        expected = {item['id'].replace('pdd-', 'pdd-kk-', 1) for item in admission}
+        if {item['id'] for item in kazakh_admission} != expected:
+            raise ValueError('Нумерация казахских положений о допуске ТС не совпадает с русской.')
         if args.kazakh:
             SNAPSHOT_KK.write_bytes(kazakh_original)
         manifest['kazakh'] = {'source_url': SOURCE_URL_KK, 'snapshot_date': kazakh_date,
                               'sha256': (hashlib.sha256(kazakh_original).hexdigest() if args.kazakh else
                                          previous['kazakh']['sha256']),
-                              'rules': len(kazakh)}
-        outputs.append(('pdd_rules_kk.jsonl', kazakh))
+                              'rules': len(kazakh), 'signs_and_markings': len(kazakh_signs),
+                              'vehicle_admission': len(kazakh_admission)}
+        outputs += [('pdd_rules_kk.jsonl', kazakh), ('pdd_signs_kk.jsonl', kazakh_signs),
+                    ('pdd_admission_kk.jsonl', kazakh_admission)]
     MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     for name, items in outputs:
         lines = ''.join(json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n' for item in items)
@@ -341,7 +422,9 @@ def main():
     print(f'Собрано {len(rules)} пунктов из {len({rule["chapter_number"] for rule in rules})} глав '
           f'и {len(signs)} записей о знаках и разметке (Приложения 1 и 2), '
           f'{len(admission)} записей о допуске ТС и неисправностях'
-          + (f", {manifest['kazakh']['rules']} пунктов на казахском." if 'kazakh' in manifest else '.'))
+          + (f", на казахском — {manifest['kazakh']['rules']} пунктов, {manifest['kazakh']['signs_and_markings']} "
+             f"записей о знаках и разметке и {manifest['kazakh']['vehicle_admission']} о допуске ТС."
+             if 'kazakh' in manifest else '.'))
 
 
 if __name__ == '__main__':

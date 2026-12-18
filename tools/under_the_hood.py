@@ -66,8 +66,9 @@ def instrument_corpus(corpus, pdd, cite):
     wrap(corpus, 'dense_scores', 'Embeddings bge-m3')
     kazakh = getattr(corpus, 'kazakh', None)
     if kazakh is not None:
-        wrap(kazakh, 'bm25_scores', 'BM25 (5-letter prefixes)')
-        wrap(kazakh, 'char_scores', 'Character n-grams (TF-IDF)')
+        for target in filter(None, (kazakh, kazakh.main)):  # kazakh.main: the Kazakh Rules without the appendices
+            wrap(target, 'bm25_scores', 'BM25 (5-letter prefixes)')
+            wrap(target, 'char_scores', 'Character n-grams (TF-IDF)')
         wrap(kazakh, 'dense_scores', 'Embeddings bge-m3')
     active = [corpus]  # the index the current question is searched in: Russian or Kazakh
 
@@ -83,10 +84,13 @@ def instrument_corpus(corpus, pdd, cite):
     search = corpus.search_passages
 
     def traced_search(question, limit=5, dense_query=None):
-        in_kazakh = kazakh is not None and pdd.is_kazakh(question)
+        restored = pdd.kazakh_query(question) if kazakh is not None else None
+        in_kazakh = restored is not None
         active[0] = kazakh if in_kazakh else corpus
         expanded = pdd.expand(question) if corpus.expansion and not in_kazakh else question
+        # Kazakh typed without its letters or in Latin is searched with them restored («кимге» → «кімге»).
         note('search', question=question, added=expanded[len(question):].strip(), dense_query=dense_query,
+             restored=restored if in_kazakh and restored != question else '',
              signs=bool(pdd.SIGN_INTENT.search(question)), kazakh=in_kazakh)
         corpus.last_error = None
         started = time.perf_counter()
@@ -261,6 +265,8 @@ def render_search(group, number):
     out = [f'<div class="card"><h2><span class="step">{number}</span>Retrieval over the Rules'
            f'<span class="tag">{scope(search, rankings)}</span></h2>',
            f'<p>Query: <b>{esc(search["question"])}</b></p>']
+    if search.get('restored'):
+        out.append(f'<p>Kazakh typed without its letters: searched as <mark>{esc(search["restored"])}</mark></p>')
     if search['added']:
         out.append(f'<p>Thesaurus added wording from the Rules: <mark>{esc(search["added"])}</mark></p>')
     if search.get('dense_query') and search['dense_query'] != search['question']:
