@@ -186,17 +186,18 @@ class ModelClient:
         if self.provider == 'groq':
             from langchain_openai import ChatOpenAI
 
+            # gpt-oss spends part of the limit on reasoning, so it is higher than OpenRouter's 800.
             return ChatOpenAI(model=self.chat_model, base_url=GROQ_URL, api_key=self.groq_api_key, timeout=30,
-                              max_retries=0, use_responses_api=False)
+                              max_retries=0, use_responses_api=False, max_tokens=2048)
         if self.provider == 'google':
             from langchain_google_genai import ChatGoogleGenerativeAI
 
             return ChatGoogleGenerativeAI(model=self.chat_model, api_key=self.google_api_key, vertexai=False,
-                                          timeout=12, max_retries=0)
+                                          timeout=12, max_retries=0, max_output_tokens=2048)
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(model=self.chat_model, base_url=self.base_url, api_key=self.api_key or 'local',
-                          timeout=12, max_retries=0, use_responses_api=False)
+                          timeout=12, max_retries=0, use_responses_api=False, max_tokens=2048)
 
     @cached_property
     def trace_client(self):

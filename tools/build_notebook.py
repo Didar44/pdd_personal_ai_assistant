@@ -45,7 +45,9 @@ md("""
 **Наборы вопросов**
 - `dev` — 30 вопросов (`data/rag_test.jsonl`): на них подбирались размер фрагмента и веса RRF (`tools/tune.py`).
 - `holdout` — 40 разговорных вопросов (`data/rag_holdout.jsonl`), написанных до доработки поиска; на них
-  параметры не подбирались.
+  параметры не подбирались, но тезаурус доработан после просмотра их промахов.
+- `fresh` — 40 новых вопросов (`data/rag_fresh.jsonl`) по 40 пунктам, которых нет в других наборах. Набор
+  заморожен 18.12.2026 до последней настройки поиска и используется один раз, в разделе 5.
 """)
 code("""
 import json, statistics
@@ -120,7 +122,10 @@ md("""
 - **Эмбеддинги** дают наибольший прирост на перефразах; без разбиения пунктов они заметно хуже (строка 6a).
   Бесплатная `nemotron-3.5-embed-1b` почти не уступает платной `bge-m3` (holdout MRR 0.84 и 0.84 в чистом
   плотном поиске; гибрид с bge-m3 при весах 1:1:2 давал 0.87).
-- Итоговый гибрид (BM25 + n-граммы + эмбеддинги, RRF 1:1:3, фрагменты по 300 символов) — лучший на dev.
+- Итоговый гибрид (BM25 + n-граммы + эмбеддинги, фрагменты по 300 символов) — лучший на dev. С локальной
+  `bge-m3` веса RRF пересмотрены на dev (`qa/tune_fusion.py`): 1:1:5, эмбеддеру передаётся вопрос с расшифровкой
+  разговорных слов из тезауруса, а если знакомых Правилам слов в вопросе меньше 30% (английский, казахский,
+  латиница), учитывается только плотный поиск. Таблица выше посчитана командой до этой правки (1:1:3).
 """)
 md("""
 **Знаки и разметка.** Без приложений поиск на вопросах о знаках почти ничего не находит: таких записей в корпусе
@@ -186,13 +191,128 @@ md("""
 упоминаются штрафы КоАП. Агент с RAG полностью прав в 85% ответов (1.85 из 2) и ссылается на верный проверенный пункт
 в 39 из 40.
 
-## 5. Ограничения
+""")
+md("""## 5. Новый тестовый набор: поиск запускается здесь же
+Три системы на 40 вопросах `fresh`: BM25 (baseline трека E), лексический гибрид без эмбеддингов (запасной режим
+приложения) и гибрид с `bge-m3` (локально через Ollama; если сервер не запущен, строка пропускается).
+""")
+code("""
+import os, urllib.request
+from rag import normalize, retrieve
+
+
+def hits(corpus, tests):
+    ranks = []
+    for test in tests:
+        ids = [source['id'] for source in retrieve(corpus, normalize(test['question']), original=test['question'])]
+        ranks.append(next((i + 1 for i, key in enumerate(ids) if key in test['rule_ids']), None))
+    n = len(ranks)
+    return {'Hit@1': sum(r == 1 for r in ranks) / n, 'Hit@3': sum(bool(r) and r <= 3 for r in ranks) / n,
+            'Hit@5': sum(r is not None for r in ranks) / n, 'MRR': sum(1 / r for r in ranks if r) / n}
+
+
+def ollama_embedder():
+    try:
+        urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=2)
+    except OSError:
+        return None
+    from model import Embedder, ModelClient
+    os.environ.update(LLM_PROVIDER='openai', LLM_BASE_URL='http://127.0.0.1:11434/v1', LLM_EMBED_MODEL='bge-m3')
+    return Embedder(ModelClient(), timeout=120)
+
+
+fresh = load_jsonl('rag_fresh.jsonl')
+systems = {'BM25 (baseline)': Corpus(method='bm25'), 'Гибрид без эмбеддингов': Corpus()}
+embedder = ollama_embedder()
+if embedder:
+    systems['Гибрид + bge-m3 (итог)'] = Corpus(embedder=embedder)
+else:
+    print('Ollama не запущен: строка с bge-m3 пропущена (запустите `ollama serve` и `ollama pull bge-m3`).')
+fresh_table = pd.DataFrame({name: hits(corpus, fresh) for name, corpus in systems.items()}).T.round(3)
+print(fresh_table.to_string())
+""")
+md("""
+На `fresh` настройки уже не подбирались, поэтому это самая честная оценка. 40 вопросов — это шаг 0.025 на вопрос:
+разница в 1–2 вопроса между гибридами — шум, разница с BM25 — нет.
+
+## 6. Устойчивость поиска к тому, как спрашивают ученики
+Те же 40 вопросов holdout с искажениями (опечатки, капс, вводная фраза, латиница) и по 10 вопросов на английском
+и казахском. Искажения детерминированы (seed 42).
+""")
+code("""
+import random, re
+
+holdout = load_jsonl('rag_holdout.jsonl')
+rng = random.Random(42)
+TRANSLIT = dict(zip('абвгдеёжзийклмнопрстуфхцчшщъыьэюя',
+                    ['a', 'b', 'v', 'g', 'd', 'e', 'e', 'zh', 'z', 'i', 'y', 'k', 'l', 'm', 'n', 'o', 'p', 'r', 's',
+                     't', 'u', 'f', 'h', 'ts', 'ch', 'sh', 'sch', '', 'y', '', 'e', 'yu', 'ya']))
+
+
+def typos(text, count):
+    words = text.split(' ')
+    long_ones = [i for i, w in enumerate(words) if len(re.sub(r'\\W', '', w)) >= 5]
+    for i in rng.sample(long_ones, min(count, len(long_ones))):
+        w = words[i]
+        j = rng.randrange(1, len(w) - 1)
+        words[i] = w[:j] + w[j + 1] + w[j] + w[j + 2:]
+    return ' '.join(words)
+
+
+variants = {
+    'как в наборе': lambda q: q,
+    '2 опечатки': lambda q: typos(q, 2),
+    'КАПС': str.upper,
+    'вводная фраза': lambda q: 'слушай, у меня такой вопрос, сдаю на права через неделю: ' + q,
+    'латиница': lambda q: ''.join(TRANSLIT.get(c, c) for c in q.lower()),
+}
+sets = {name: [{**t, 'question': fn(t['question'])} for t in holdout] for name, fn in variants.items()}
+by_id = {t['id']: t for t in holdout}
+ENGLISH = {'hold-01': 'What is the speed limit for a car in the city?', 'hold-04': 'Can I talk on the phone while driving?',
+           'hold-09': 'Is overtaking allowed at a railway crossing?', 'hold-11': 'Can I stop on a bridge?',
+           'hold-13': 'Can I park on the grass?', 'hold-15': 'What is overtaking according to the rules?',
+           'hold-21': 'When should I turn on the hazard lights?',
+           'hold-26': 'Can a car be towed on a rope in icy conditions?', 'hold-34': 'Can a 14 year old ride a moped?',
+           'hold-39': 'Do I need to use the turn signal before turning?'}
+KAZAKH = {'hold-01': 'Қалада жеңіл көлікпен қандай жылдамдықпен жүруге болады?',
+          'hold-04': 'Көлік жүргізіп келе жатып телефонмен сөйлесуге бола ма?',
+          'hold-09': 'Темір жол өткелінде басып озуға бола ма?', 'hold-11': 'Көпірдің үстінде тоқтауға бола ма?',
+          'hold-13': 'Көгалға көлік қоюға бола ма?', 'hold-15': 'Ережелер бойынша басып озу деген не?',
+          'hold-21': 'Апаттық дабылды қашан қосу керек?', 'hold-26': 'Көктайғақта көлікті трос арқылы сүйретуге бола ма?',
+          'hold-34': '14 жастағы жасөспірім мопед жүргізе ала ма?', 'hold-39': 'Бұрылыс алдында бұрылыс шамын қосу керек пе?'}
+sets['английский (10)'] = [{**by_id[k], 'question': q} for k, q in ENGLISH.items()]
+sets['казахский (10)'] = [{**by_id[k], 'question': q} for k, q in KAZAKH.items()]
+robust = pd.DataFrame({set_name: {system: hits(corpus, tests)['Hit@1'] for system, corpus in systems.items()
+                                  if system != 'BM25 (baseline)'} for set_name, tests in sets.items()}).round(2)
+print('Hit@1 на holdout с искажениями')
+print(robust.to_string())
+""")
+md("""
+Без эмбеддингов поиск по словам не понимает другой язык и латиницу (Hit@1 около 0), а опечатки и вводные фразы
+заметно его роняют. Поэтому на демо приложение работает с `bge-m3`, а лексический гибрид — запасной режим.
+
+## 7. Агент (трек F): 20 многошаговых задач
+`python evaluate_agent.py --local` (или без `--local` с моделью из `.env`) запускает три варианта на
+`data/agent_tasks.jsonl`: LLM без инструментов, агент без самопроверки и полный агент. Самопроверка — цикл в графе
+LangGraph: если ответ о Правилах не ссылается ни на один найденный пункт, граф один раз возвращает его модели.
+Ниже — сохранённый результат и трассы из `evaluation-runs/agent-*.md`.
+""")
+code("""
+import glob
+for path in sorted(glob.glob('evaluation-runs/agent-*.json')):
+    result = json.load(open(path, encoding='utf-8'))
+    print(path)
+    print(pd.DataFrame(result['summary']).T[['solved', 'total', 'avg_steps', 'avg_llm_calls']].to_string(), '\\n')
+""")
+md("""## 8. Ограничения
 - Наборы маленькие (30 + 40 вопросов); разница в 1 вопрос — это 2.5–3.3 п.п.
 - Агент и судья оценены на всех 40 вопросах holdout; ответы в кеше, `evaluate.py` продолжает прогон с места остановки.
 - LLM-судья — та же модель, что отвечает; эталоны короткие.
 - Тезаурус и правило для вопросов-определений доработаны после просмотра промахов holdout (вклад тезауруса —
   строка 3 абляции).
-- Корпус — только основной текст Правил на русском: нет знаков, разметки, штрафов и казахской версии.
+- Корпус — Правила на русском: штрафов (КоАП) и казахской версии нет; вопросы на казахском находятся только
+  через многоязычные эмбеддинги.
+- Оценка агента в разделе 7 сделана локальной 7B-моделью: это нижняя оценка, на демо отвечает gpt-oss-120b.
 """)
 
 
