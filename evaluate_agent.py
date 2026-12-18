@@ -52,6 +52,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--local', action='store_true', help='Ollama qwen7b-8k + bge-m3 вместо облачных моделей.')
     parser.add_argument('--setups', default=','.join(SETUPS), help='Какие варианты запускать, через запятую.')
+    parser.add_argument('--pause', type=float, default=0,
+                        help='Пауза в секундах перед каждой новой задачей (бесплатный Groq ограничивает токены в минуту).')
     args = parser.parse_args()
     if args.local:
         for key in ('GROQ_API_KEY', 'OPENROUTER_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'LLM_API_KEY'):
@@ -139,6 +141,7 @@ def main():
         for task in tasks:
             key = (client.chat_model, setup, task['id'])
             if key not in cache:
+                time.sleep(args.pause)
                 trace.clear()
                 corpus.last_error = None  # the corpus logs a repeated failure only once: track it per task
                 started = time.perf_counter()
